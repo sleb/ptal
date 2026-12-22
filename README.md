@@ -282,10 +282,11 @@ path. A missing file is fine: every setting has a default. Precedence is
 command-line flag, then environment variable, then config file, then the
 built-in default.
 
-The config file is strict TOML. A malformed file, an unknown key or an invalid
-value fails with `config_invalid` (exit `1`), naming the file and key, before
-the TUI takes over the screen. The setting today is `enter`, the comment box's
-enter key; `--enter` and `PTAL_ENTER` override it in that order:
+The config file is strict TOML; a relative `XDG_CONFIG_HOME` is ignored. A
+malformed file, an unknown key or an invalid value fails with `config_invalid`
+(exit `1`), naming the file and key, before the TUI takes over the screen. The
+setting today is `enter`, the comment box's enter key; `--enter` and
+`PTAL_ENTER` override it in that order:
 
 ```toml
 enter = "auto"   # auto, save or newline; --enter and PTAL_ENTER win

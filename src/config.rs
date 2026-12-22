@@ -2,9 +2,10 @@
 //! which source wins for each setting.
 //!
 //! This module never reads `std::env` directly; [`Facts`] carries the process
-//! environment in from the CLI. It depends only on `error`, `serde` and
-//! `toml`, never on `store`, `review`, `tui`, `cli` or ratatui.
+//! environment in from the CLI. It depends only on `error` and `toml`, never
+//! on `store`, `review`, `tui`, `cli` or ratatui.
 
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
 use std::io;
@@ -16,19 +17,19 @@ use crate::error::{Error, Result};
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Facts {
     /// `PTAL_CONFIG`: explicit config file path.
-    pub ptal_config: Option<String>,
+    pub ptal_config: Option<OsString>,
     /// `XDG_CONFIG_HOME`: base directory for the default config path.
-    pub xdg_config_home: Option<String>,
+    pub xdg_config_home: Option<OsString>,
     /// `HOME`: fallback base directory for the default config path.
-    pub home: Option<String>,
+    pub home: Option<OsString>,
     /// `PTAL_ENTER`: comment-box enter-key override.
-    pub ptal_enter: Option<String>,
+    pub ptal_enter: Option<OsString>,
 }
 
 impl Facts {
     /// Capture the config facts through an injected environment lookup.
     #[must_use]
-    pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
+    pub fn from_lookup(get: impl Fn(&str) -> Option<OsString>) -> Self {
         Self {
             ptal_config: get("PTAL_CONFIG"),
             xdg_config_home: get("XDG_CONFIG_HOME"),
@@ -51,7 +52,7 @@ pub enum EnterSetting {
 
 impl EnterSetting {
     fn parse(value: &str) -> Option<Self> {
-        match value.trim() {
+        match value {
             "auto" => Some(Self::Auto),
             "save" => Some(Self::Save),
             "newline" => Some(Self::Newline),
@@ -123,24 +124,13 @@ pub struct Settings {
     pub enter: Sourced<EnterSetting>,
 }
 
-/// The effective value of one setting, ready to print as text or JSON.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SettingValue {
-    /// A string value.
-    String(String),
-    /// A boolean value.
-    Bool(bool),
-    /// No value could be resolved.
-    Null,
-}
-
 /// One row of `ptal config`: a dotted key, its effective value and source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     /// The dotted config key.
     pub key: &'static str,
     /// The effective value.
-    pub value: SettingValue,
+    pub value: String,
     /// Where the value came from.
     pub source: Source,
 }
@@ -151,7 +141,7 @@ impl Settings {
     pub fn entries(&self) -> Vec<Entry> {
         vec![Entry {
             key: "enter",
-            value: SettingValue::String(self.enter.value.as_str().to_string()),
+            value: self.enter.value.as_str().to_string(),
             source: self.enter.source,
         }]
     }
@@ -213,7 +203,10 @@ pub fn config_path(facts: &Facts) -> Option<PathBuf> {
         return Some(PathBuf::from(path));
     }
     if let Some(xdg) = non_blank(facts.xdg_config_home.as_deref()) {
-        return Some(Path::new(xdg).join("ptal").join("config.toml"));
+        let xdg = Path::new(xdg);
+        if xdg.is_absolute() {
+            return Some(xdg.join("ptal").join("config.toml"));
+        }
     }
     non_blank(facts.home.as_deref()).map(|home| {
         Path::new(home)
@@ -281,7 +274,12 @@ pub fn resolve(
             source: Source::Flag,
         }
     } else if let Some(raw) = non_blank(facts.ptal_enter.as_deref()) {
-        let value = raw.trim();
+        let text = raw.to_str().ok_or_else(|| ResolveError::InvalidValue {
+            key: "PTAL_ENTER",
+            value: raw.to_string_lossy().into_owned(),
+            expected: "auto, save or newline",
+        })?;
+        let value = text.trim();
         let parsed = EnterSetting::parse(value).ok_or_else(|| ResolveError::InvalidValue {
             key: "PTAL_ENTER",
             value: value.to_string(),
@@ -339,8 +337,8 @@ fn validate(path: &Path, table: &toml::Table) -> Result<FileConfig> {
     Ok(FileConfig { enter })
 }
 
-fn non_blank(value: Option<&str>) -> Option<&str> {
-    value.filter(|v| !v.trim().is_empty())
+fn non_blank(value: Option<&OsStr>) -> Option<&OsStr> {
+    value.filter(|v| !v.is_empty() && !v.to_str().is_some_and(|s| s.trim().is_empty()))
 }
 
 fn config_invalid(path: &Path, key: Option<String>, reason: String) -> Error {
@@ -360,8 +358,11 @@ mod tests {
     use tempfile::TempDir;
 
     fn facts(vars: &[(&str, &str)]) -> Facts {
-        let map: HashMap<_, _> = vars.iter().copied().collect();
-        Facts::from_lookup(|key| map.get(key).map(|value| (*value).to_string()))
+        let map: HashMap<_, _> = vars
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), OsString::from(value)))
+            .collect();
+        Facts::from_lookup(|key| map.get(key).cloned())
     }
 
     fn write_config(content: &[u8]) -> (TempDir, PathBuf, Facts) {
@@ -399,6 +400,49 @@ mod tests {
             config_path(&facts(&[("HOME", "/h")])),
             Some(PathBuf::from("/h/.config/ptal/config.toml"))
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_config_paths_are_used_and_non_utf8_enter_is_an_error() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp
+            .path()
+            .join(OsString::from_vec(vec![b'c', b'o', b'n', b'f', 0xff]));
+        fs::write(&path, "enter = \"save\"\n").unwrap();
+        let path_facts = Facts {
+            ptal_config: Some(path.clone().into_os_string()),
+            ..Facts::default()
+        };
+        assert_eq!(config_path(&path_facts), Some(path.clone()));
+        let loaded_file = load(&path_facts).unwrap();
+        assert_eq!(loaded_file.path, Some(path));
+        assert!(loaded_file.exists);
+        assert_eq!(loaded_file.file.enter, Some(EnterSetting::Save));
+
+        let enter_facts = Facts {
+            ptal_enter: Some(OsString::from_vec(vec![b's', 0xff])),
+            ..Facts::default()
+        };
+        let err = resolve(loaded(None), &enter_facts, Flags::default()).unwrap_err();
+        assert!(matches!(
+            err,
+            ResolveError::InvalidValue {
+                key: "PTAL_ENTER",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_relative_xdg_config_home_is_ignored() {
+        assert_eq!(
+            config_path(&facts(&[("XDG_CONFIG_HOME", ".cfg"), ("HOME", "/h")])),
+            Some(PathBuf::from("/h/.config/ptal/config.toml"))
+        );
+        assert_eq!(config_path(&facts(&[("XDG_CONFIG_HOME", ".cfg")])), None);
     }
 
     #[test]
@@ -466,6 +510,29 @@ mod tests {
             let loaded = load(&facts).unwrap();
             assert_eq!(loaded.file.enter, Some(expected), "{raw}");
         }
+    }
+
+    #[test]
+    fn file_enter_is_strict_while_env_enter_is_trimmed() {
+        let (_tmp, path, facts) = write_config(b"enter = \"save \"\n");
+        let err = load(&facts).unwrap_err();
+        let (err_path, key, _reason) = invalid(err);
+        assert_eq!(err_path, path);
+        assert_eq!(key.as_deref(), Some("enter"));
+
+        let settings = resolve(
+            loaded(None),
+            &facts_with_enter(Some(" save ")),
+            Flags::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            settings.enter,
+            Sourced {
+                value: EnterSetting::Save,
+                source: Source::Env,
+            }
+        );
     }
 
     #[test]
@@ -540,7 +607,7 @@ mod tests {
 
     fn facts_with_enter(value: Option<&str>) -> Facts {
         Facts::from_lookup(|key| match key {
-            "PTAL_ENTER" => value.map(str::to_string),
+            "PTAL_ENTER" => value.map(OsString::from),
             _ => None,
         })
     }
@@ -693,7 +760,7 @@ mod tests {
             defaults.entries(),
             [Entry {
                 key: "enter",
-                value: SettingValue::String("auto".into()),
+                value: "auto".into(),
                 source: Source::Default,
             }]
         );
@@ -708,7 +775,7 @@ mod tests {
             file.entries(),
             [Entry {
                 key: "enter",
-                value: SettingValue::String("save".into()),
+                value: "save".into(),
                 source: Source::File,
             }]
         );
@@ -723,7 +790,7 @@ mod tests {
             env.entries(),
             [Entry {
                 key: "enter",
-                value: SettingValue::String("newline".into()),
+                value: "newline".into(),
                 source: Source::Env,
             }]
         );
@@ -740,7 +807,7 @@ mod tests {
             flag.entries(),
             [Entry {
                 key: "enter",
-                value: SettingValue::String("save".into()),
+                value: "save".into(),
                 source: Source::Flag,
             }]
         );

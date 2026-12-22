@@ -118,7 +118,7 @@ Unit-test fixtures (key events, apps, views, threads, comments, review statuses)
 - `tests/docs.rs` ties the help listing to README's key tables and the interface map, and keeps every interface-map cell short.
 - Driver: `enter_screen`/`leave_screen` are checked for the bracketed-paste escape sequences (`ESC[?2004h`/`ESC[?2004l`, off before leaving the alternate screen) written to a `Vec<u8>`.
 - The terminal guard and panic hook are tested with injected `restore` functions. `tests/panic_hook.rs` is its own process because the panic hook is global.
-- `tui` root tests `EnterPreference` parsing and resolution with an injected detector, never a real terminal.
+- `tui` root tests `EnterPreference` resolution with an injected detector, never a real terminal.
 
 ### `tests/tui.rs`
 - Scripted rounds through `step` against a real `Reviews`.

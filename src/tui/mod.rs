@@ -64,16 +64,6 @@ pub enum EnterPreference {
 }
 
 impl EnterPreference {
-    /// Parse one of `auto`, `save` or `newline`, trimming outer whitespace.
-    pub fn parse(value: &str) -> Option<Self> {
-        match value.trim() {
-            "auto" => Some(Self::Auto),
-            "save" => Some(Self::Save),
-            "newline" => Some(Self::Newline),
-            _ => None,
-        }
-    }
-
     /// Resolve to the effective [`EnterKeys`], asking `supports_enhanced`
     /// only for [`EnterPreference::Auto`].
     pub fn resolve(self, supports_enhanced: impl FnOnce() -> bool) -> EnterKeys {
@@ -522,19 +512,6 @@ mod tests {
                 .add_modifier
                 .contains(Modifier::BOLD)
         })
-    }
-
-    #[test]
-    fn enter_preference_parses_auto_save_and_newline_only() {
-        assert_eq!(EnterPreference::parse("auto"), Some(EnterPreference::Auto));
-        assert_eq!(EnterPreference::parse("save"), Some(EnterPreference::Save));
-        assert_eq!(
-            EnterPreference::parse("newline"),
-            Some(EnterPreference::Newline)
-        );
-        for bad in ["", " ", "SAVE", "legacy", "enter"] {
-            assert_eq!(EnterPreference::parse(bad), None, "{bad:?}");
-        }
     }
 
     #[test]

@@ -1,13 +1,13 @@
 # `config`
 
-**Role:** loads and validates the user config file and resolves effective settings with their sources (`src/config.rs`). It depends only on `error`, `serde` and `toml`: it never reads `std::env`, and never depends on `store`, `review`, `tui`, `cli` or ratatui. See [ARCHITECTURE.md](../../ARCHITECTURE.md) for the layering.
+**Role:** loads and validates the user config file and resolves effective settings with their sources (`src/config.rs`). It depends only on `error` and `toml`: it never reads `std::env`, and never depends on `store`, `review`, `tui`, `cli` or ratatui. See [ARCHITECTURE.md](../../ARCHITECTURE.md) for the layering.
 
 ## Structure
-- `Facts` carries the process environment the config layer may read (`PTAL_CONFIG`, `XDG_CONFIG_HOME`, `HOME`, `PTAL_ENTER`). The CLI builds it through an injected lookup; the module itself never calls `std::env`.
+- `Facts` carries the process environment the config layer may read (`PTAL_CONFIG`, `XDG_CONFIG_HOME`, `HOME`, `PTAL_ENTER`) as OS strings. The CLI builds it through an injected lookup; the module itself never calls `std::env`.
 - `config_path(&Facts)` resolves `PTAL_CONFIG`, then `$XDG_CONFIG_HOME/ptal/config.toml`, then `$HOME/.config/ptal/config.toml`. Blank variables count as unset; no usable base means no path.
 - `load(&Facts)` reads and validates the file into `LoadedConfig` (`path`, `exists`, `FileConfig`).
-- `resolve(loaded, &Facts, Flags)` applies flag > environment > config file > default once into `Settings`; each setting is a `Sourced<T>` with its value and `Source` (`Flag`, `Env`, `File`, `Default`).
-- `Settings::entries()` turns every setting into `Entry { key, value: SettingValue, source }` in stable order, which drives both renderings of `ptal config` and keeps output and tests from drifting from the settings.
+- `resolve(loaded, &Facts, Flags)` applies flag > environment > config file > default once into `Settings`; each setting is a `Sourced<T>` with its value and `Source` (`Flag`, `Env`, `File`, `Default`). The CLI resolves for the TUI and `ptal config`; other commands only `load` and validate the file.
+- `Settings::entries()` turns every setting into `Entry { key, value, source }` in stable order, which drives both renderings of `ptal config` and keeps output and tests from drifting from the settings.
 - `Error::ConfigInvalid` carries the file path, an optional dotted key and the reason; `ResolveError` reports an invalid non-blank environment override.
 
 ## Invariants
@@ -15,7 +15,8 @@
 - A present file is strict TOML: non-UTF-8, malformed syntax, unknown keys at any level and invalid values are all `ConfigInvalid`, naming the file and, where there is one, the dotted key.
 - Any other read error (for example a directory or unreadable path) is `Error::Io` naming the path.
 - The config path uses XDG on every platform, macOS included.
-- A blank environment override counts as unset and falls through to the next source. A non-blank invalid override is an error; a flag wins even over an invalid environment value.
+- A blank environment override counts as unset and falls through to the next source. A non-blank invalid override is an error; a flag wins even over an invalid environment value. A non-UTF-8 path fact is used as bytes; a non-UTF-8 `PTAL_ENTER` is an environment error.
+- Config file values are exact: `enter = "save "` is invalid, while the `PTAL_ENTER` override trims outer whitespace. A relative `XDG_CONFIG_HOME` is ignored and falls through to `HOME`.
 
 ## Contract
 - `config_path`, `load` and `resolve` take only injected facts; nothing below `cli` reads the file or environment.

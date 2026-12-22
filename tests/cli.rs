@@ -498,6 +498,30 @@ fn an_invalid_ptal_enter_is_usage_for_ptal_config_too() {
 }
 
 #[test]
+fn an_invalid_ptal_enter_does_not_break_agent_commands() {
+    let sb = sandbox("one\n");
+    let file = sb.file.to_str().unwrap();
+
+    let comments = sb
+        .command(&["comments", file])
+        .env("PTAL_ENTER", "bogus")
+        .output()
+        .unwrap();
+    assert!(comments.status.success(), "{}", stderr(&comments));
+    let json: serde_json::Value = serde_json::from_slice(&comments.stdout).unwrap();
+    assert_eq!(json["threads"], serde_json::json!([]));
+
+    let wait = sb
+        .command(&["wait", file, "--timeout", "0"])
+        .env("PTAL_ENTER", "bogus")
+        .output()
+        .unwrap();
+    assert!(wait.status.success(), "{}", stderr(&wait));
+    let json: serde_json::Value = serde_json::from_slice(&wait.stdout).unwrap();
+    assert_eq!(json["reason"], "timeout");
+}
+
+#[test]
 fn config_prints_json_with_path_existence_and_sources_through_the_binary() {
     let sb = sandbox("one\n");
 
