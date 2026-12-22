@@ -520,6 +520,17 @@ impl Mods {
     fn shift(self) -> bool {
         self.0.contains(KeyModifiers::SHIFT)
     }
+
+    /// No modifier at all.
+    fn plain(self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Super, hyper or meta is held.
+    fn extra(self) -> bool {
+        self.0
+            .intersects(KeyModifiers::SUPER | KeyModifiers::HYPER | KeyModifiers::META)
+    }
 }
 
 /// What a scrolling key asks for, whatever it scrolls.

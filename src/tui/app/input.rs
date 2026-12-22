@@ -31,8 +31,7 @@ pub(super) fn input_key(app: &mut App, key: KeyEvent) -> Option<Effect> {
     let mods = Mods::of(key);
     let (ctrl, shift, alt) = (mods.ctrl(), mods.shift(), mods.alt());
     let save = ctrl && matches!(key.code, KeyCode::Char('s' | 'S'));
-    let enter_saves =
-        enter_keys == EnterKeys::Save && key.code == KeyCode::Enter && !ctrl && !shift && !alt;
+    let enter_saves = enter_keys == EnterKeys::Save && key.code == KeyCode::Enter && mods.plain();
     let saving = save || enter_saves;
     // Only a save needs these; computed before the mode is borrowed.
     let (selection, open_threads) = if saving {
@@ -78,7 +77,7 @@ pub(super) fn input_key(app: &mut App, key: KeyEvent) -> Option<Effect> {
         }
         KeyCode::Char(c) if !ctrl => draft.insert(c),
         KeyCode::Enter if enter_keys == EnterKeys::Newline => draft.newline(),
-        KeyCode::Enter if ctrl => {}
+        KeyCode::Enter if ctrl || mods.extra() => {}
         KeyCode::Enter if shift || alt => draft.newline(),
         KeyCode::Enter => {}
         KeyCode::Backspace => draft.backspace(),
@@ -577,13 +576,18 @@ mod tests {
     }
 
     #[test]
-    fn enhanced_ctrl_enter_is_unbound() {
+    fn enhanced_modified_enter_other_than_shift_or_alt_is_unbound() {
         let mut a = input_app().with_enter_keys(EnterKeys::Save);
         typed(&mut a, "a");
 
         for mods in [
             KeyModifiers::CONTROL,
             KeyModifiers::CONTROL | KeyModifiers::ALT,
+            KeyModifiers::SUPER,
+            KeyModifiers::HYPER,
+            KeyModifiers::META,
+            KeyModifiers::SHIFT | KeyModifiers::SUPER,
+            KeyModifiers::ALT | KeyModifiers::META,
         ] {
             assert_eq!(update(&mut a, enter_with(mods)), None, "{mods:?}");
         }

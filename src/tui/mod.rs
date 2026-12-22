@@ -29,6 +29,8 @@ use std::io::{self, Write};
 use std::ops::ControlFlow;
 use std::panic;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use ratatui::Terminal;
@@ -141,7 +143,8 @@ pub fn terminal_size() -> io::Result<(u16, u16)> {
 /// Put the terminal into TUI mode: raw input on the alternate screen, with
 /// bracketed paste so a paste arrives as one [`TermEvent::Paste`], and the
 /// kitty keyboard protocol when `enhanced` says modified keys are needed.
-fn enter_terminal(enhanced: bool) -> io::Result<()> {
+/// Returns whether the keyboard enhancement flags were pushed.
+fn enter_terminal(enhanced: bool) -> io::Result<bool> {
     enable_raw_mode()?;
     enter_screen(&mut io::stdout(), enhanced)
 }
@@ -150,31 +153,32 @@ fn enter_terminal(enhanced: bool) -> io::Result<()> {
 /// screen, turn bracketed paste on and, when `enhanced`, ask for the kitty
 /// keyboard protocol's disambiguated keys. Bracketed paste and keyboard
 /// enhancement are best-effort: a terminal without either still runs, and
-/// legacy keys still work.
-fn enter_screen(out: &mut impl Write, enhanced: bool) -> io::Result<()> {
+/// legacy keys still work. Returns whether the enhancement flags were
+/// pushed, so restore pops only what was pushed.
+fn enter_screen(out: &mut impl Write, enhanced: bool) -> io::Result<bool> {
     execute!(out, EnterAlternateScreen)?;
     let _ = execute!(out, EnableBracketedPaste);
-    if enhanced {
-        let _ = execute!(
+    let pushed = enhanced
+        && execute!(
             out,
             PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
-        );
-    }
-    Ok(())
+        )
+        .is_ok();
+    Ok(pushed)
 }
 
 /// Undo [`enter_terminal`]. Idempotent and infallible: it runs from `Drop`
 /// and from the panic hook, where there is nobody to report to.
-fn restore_terminal(enhanced: bool) {
-    leave_screen(&mut io::stdout(), enhanced);
+fn restore_terminal(pushed: bool) {
+    leave_screen(&mut io::stdout(), pushed);
     let _ = disable_raw_mode();
 }
 
 /// Undo [`enter_screen`], in reverse: pop keyboard enhancement flags if
 /// they were pushed, bracketed paste off, then back to the normal screen.
 /// Each step is tried even if the one before failed.
-fn leave_screen(out: &mut impl Write, enhanced: bool) {
-    if enhanced {
+fn leave_screen(out: &mut impl Write, pushed: bool) {
+    if pushed {
         let _ = execute!(out, PopKeyboardEnhancementFlags);
     }
     let _ = execute!(out, DisableBracketedPaste);
@@ -237,10 +241,18 @@ pub fn run<C: Clock>(
     author: &str,
 ) -> io::Result<()> {
     let enhanced = app.enter_keys() == EnterKeys::Save;
-    install_restore_hook(move || restore_terminal(enhanced));
+    let pushed = Arc::new(AtomicBool::new(false));
+    let hook_pushed = Arc::clone(&pushed);
+    install_restore_hook(move || restore_terminal(hook_pushed.load(Ordering::Relaxed)));
+    let enter_pushed = Arc::clone(&pushed);
+    let restore_pushed = Arc::clone(&pushed);
     let _session = TerminalSession::new(
-        || enter_terminal(enhanced),
-        move || restore_terminal(enhanced),
+        move || {
+            let did = enter_terminal(enhanced)?;
+            enter_pushed.store(did, Ordering::Relaxed);
+            Ok(())
+        },
+        move || restore_terminal(restore_pushed.load(Ordering::Relaxed)),
     )?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     let mut watch = Watch::default();
@@ -573,7 +585,7 @@ mod tests {
     fn entering_the_screen_switches_to_the_alternate_screen_and_bracketed_paste() {
         let mut out = Vec::new();
 
-        enter_screen(&mut out, false).unwrap();
+        assert!(!enter_screen(&mut out, false).unwrap());
 
         assert!(find(&out, b"\x1b[?1049h").is_some(), "{out:?}");
         assert!(find(&out, b"\x1b[?2004h").is_some(), "{out:?}");
@@ -584,7 +596,7 @@ mod tests {
     fn entering_the_screen_with_enhanced_keys_pushes_disambiguate_flags() {
         let mut out = Vec::new();
 
-        enter_screen(&mut out, true).unwrap();
+        assert!(enter_screen(&mut out, true).unwrap());
 
         assert!(find(&out, b"\x1b[?1049h").is_some(), "{out:?}");
         assert!(find(&out, b"\x1b[?2004h").is_some(), "{out:?}");
@@ -613,10 +625,65 @@ mod tests {
     fn a_terminal_without_bracketed_paste_still_gets_the_alternate_screen() {
         let mut out = NoPaste::default();
 
-        enter_screen(&mut out, true).unwrap();
+        assert!(enter_screen(&mut out, true).unwrap());
 
         assert!(find(&out.0, b"\x1b[?1049h").is_some(), "{:?}", out.0);
         assert!(find(&out.0, b"\x1b[>1u").is_some(), "{:?}", out.0);
+    }
+
+    /// A terminal whose writes of the keyboard-enhancement push fail.
+    #[derive(Default)]
+    struct NoPush(Vec<u8>);
+
+    impl Write for NoPush {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if find(buf, b">").is_some() {
+                return Err(io::Error::other("unsupported"));
+            }
+            self.0.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_failed_keyboard_push_is_not_reported_as_pushed() {
+        let mut out = NoPush::default();
+
+        assert!(!enter_screen(&mut out, true).unwrap());
+
+        assert!(find(&out.0, b"\x1b[?1049h").is_some(), "{:?}", out.0);
+        assert!(find(&out.0, b"\x1b[>1u").is_none(), "{:?}", out.0);
+    }
+
+    /// A terminal whose alternate-screen write fails.
+    #[derive(Default)]
+    struct NoAlt(Vec<u8>);
+
+    impl Write for NoAlt {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if find(buf, b"?1049h").is_some() {
+                return Err(io::Error::other("unsupported"));
+            }
+            self.0.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_failed_alternate_screen_never_pushes_keyboard_flags() {
+        let mut out = NoAlt::default();
+
+        assert!(enter_screen(&mut out, true).is_err());
+
+        assert!(find(&out.0, b"\x1b[>1u").is_none(), "{:?}", out.0);
     }
 
     #[test]
@@ -629,6 +696,16 @@ mod tests {
         let screen = find(&out, b"\x1b[?1049l").expect("alternate screen left");
         assert!(paste < screen, "{out:?}");
         assert!(find(&out, b"\x1b[<1u").is_none(), "{out:?}");
+    }
+
+    #[test]
+    fn a_restore_with_no_push_does_not_pop_keyboard_flags() {
+        let mut out = Vec::new();
+
+        leave_screen(&mut out, false);
+
+        assert!(find(&out, b"\x1b[<1u").is_none(), "{out:?}");
+        assert!(find(&out, b"\x1b[?1049l").is_some(), "{out:?}");
     }
 
     #[test]
