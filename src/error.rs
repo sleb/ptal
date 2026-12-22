@@ -91,7 +91,27 @@ pub enum Error {
         source: serde_json::Error,
     },
 
+    /// The config file is malformed, has an unknown key, or a value is
+    /// invalid. `key` is the dotted key where the error has one.
+    #[error(
+        "invalid config {}: {}",
+        path.display(),
+        config_invalid_detail(key.as_deref(), reason)
+    )]
+    ConfigInvalid {
+        path: PathBuf,
+        key: Option<String>,
+        reason: String,
+    },
+
     /// Neither `PTAL_DATA_DIR`, `XDG_DATA_HOME` nor `HOME` is usable.
     #[error("cannot determine the data directory: set PTAL_DATA_DIR")]
     NoDataDir,
+}
+
+fn config_invalid_detail(key: Option<&str>, reason: &str) -> String {
+    match key {
+        Some(key) => format!("{key}: {reason}"),
+        None => reason.to_string(),
+    }
 }

@@ -12,6 +12,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::json;
 
+use crate::config;
 use crate::error::Error;
 use crate::model::{Anchor, ReviewState, Side, State, Status, Thread};
 use crate::review::{
@@ -76,6 +77,7 @@ impl Failure {
                 Error::UnsupportedSchema { .. } => ("unsupported_schema", EXIT_RUNTIME),
                 Error::Io { .. } => ("io", EXIT_RUNTIME),
                 Error::Corrupt { .. } => ("corrupt", EXIT_RUNTIME),
+                Error::ConfigInvalid { .. } => ("config_invalid", EXIT_RUNTIME),
                 Error::NoDataDir => ("no_data_dir", EXIT_RUNTIME),
             },
         }
@@ -95,6 +97,8 @@ pub struct Env<C: Clock, T: Ticker> {
     pub user: Option<String>,
     /// Value of `PTAL_ENTER`, if set: the comment-box enter-key preference.
     pub enter_env: Option<String>,
+    /// Process facts the config component reads.
+    pub config: config::Facts,
     /// Whether stdin is a terminal (the TUI reads keys from it).
     pub stdin_is_tty: bool,
     /// Whether stdout is a terminal (selects readable output).
@@ -309,7 +313,7 @@ Exit codes:
      empty_body, already_open, already_resolved, not_your_turn,
      missing_verdict, not_closed, already_closed, file_changed
   1  runtime failure: file_unreadable, locked, unsupported_schema, io,
-     corrupt, no_data_dir, not_a_terminal, terminal
+     corrupt, config_invalid, no_data_dir, not_a_terminal, terminal
 
 Environment: PTAL_AUTHOR is the default --as name. Reviews are kept under
 PTAL_DATA_DIR, else $XDG_DATA_HOME/ptal, else ~/.local/share/ptal.
@@ -737,12 +741,19 @@ pub fn run<C: Clock, T: Ticker>(
     };
 
     let json = cli.json;
+    if cli.command.is_none() && cli.file.is_none() {
+        let failure = Failure::Usage("a FILE or a COMMAND is required; see --help".to_string());
+        return report(&failure, env, json, err, None);
+    }
+    if !matches!(cli.command, Some(Command::Skill))
+        && let Err(error) = config::load(&env.config)
+    {
+        return report(&Failure::Core(error), env, json, err, None);
+    }
     let result = match (cli.command, cli.file) {
         (Some(command), _) => run_command(&command, env, out, json),
         (None, Some(file)) => launch_tui(&file, cli.enter, env),
-        (None, None) => Err(Failure::Usage(
-            "a FILE or a COMMAND is required; see --help".to_string(),
-        )),
+        (None, None) => unreachable!("checked above"),
     };
     match result {
         Ok(()) => 0,
@@ -961,6 +972,7 @@ pub fn main() -> ExitCode {
         author_env: std::env::var("PTAL_AUTHOR").ok(),
         user: std::env::var("USER").ok(),
         enter_env: std::env::var("PTAL_ENTER").ok(),
+        config: config::Facts::from_lookup(|key| std::env::var(key).ok()),
         stdin_is_tty: io::stdin().is_terminal(),
         stdout_is_tty,
         stderr_is_tty,
@@ -1063,10 +1075,19 @@ mod tests {
             ),
             (
                 Failure::Core(Error::Corrupt {
-                    path,
+                    path: path.clone(),
                     source: corrupt,
                 }),
                 "corrupt",
+                1,
+            ),
+            (
+                Failure::Core(Error::ConfigInvalid {
+                    path,
+                    key: Some("bogus".into()),
+                    reason: "unknown key".into(),
+                }),
+                "config_invalid",
                 1,
             ),
             (Failure::Core(Error::NoDataDir), "no_data_dir", 1),
@@ -1183,6 +1204,7 @@ mod tests {
                 author_env: author.map(String::from),
                 user: Some("scott".into()),
                 enter_env: None,
+                config: config::Facts::default(),
                 stdin_is_tty: tty,
                 stdout_is_tty: tty,
                 stderr_is_tty: tty,

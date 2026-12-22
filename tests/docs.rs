@@ -773,11 +773,21 @@ fn an_unshipped_readme_link_is_reported() {
 const SKILL_PATH: &str = "skills/ptal-review/SKILL.md";
 const MAX_SKILL_LINES: usize = 70;
 
-fn ptal(args: &[&str]) -> String {
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_ptal"))
+fn isolated_ptal(args: &[&str]) -> std::process::Output {
+    let tmp = tempfile::tempdir().unwrap();
+    std::process::Command::new(env!("CARGO_BIN_EXE_ptal"))
         .args(args)
+        .env("PTAL_CONFIG", tmp.path().join("config.toml"))
+        .env_remove("PTAL_AUTHOR")
+        .env_remove("PTAL_ENTER")
+        .env_remove("NO_COLOR")
+        .stdin(std::process::Stdio::null())
         .output()
-        .unwrap();
+        .unwrap()
+}
+
+fn ptal(args: &[&str]) -> String {
+    let out = isolated_ptal(args);
     assert!(out.status.success(), "ptal {args:?} failed");
     String::from_utf8(out.stdout).unwrap()
 }
@@ -916,7 +926,11 @@ fn wait_reason_field_is_what_the_skill_switches_on() {
     fs::write(&file, "one\n").unwrap();
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_ptal"))
         .args(["wait", file.to_str().unwrap(), "--timeout", "0"])
+        .env("PTAL_CONFIG", tmp.path().join("config.toml"))
         .env("PTAL_DATA_DIR", tmp.path().join("data"))
+        .env_remove("PTAL_AUTHOR")
+        .env_remove("PTAL_ENTER")
+        .env_remove("NO_COLOR")
         .output()
         .unwrap();
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -992,11 +1006,12 @@ fn contributor_skills_are_hidden_from_npx() {
 }
 
 /// The components with a doc of their own under `docs/components/`.
-const COMPONENTS: [&str; 7] = [
+const COMPONENTS: [&str; 8] = [
     "model",
     "anchor",
     "store",
     "review",
+    "config",
     "cli",
     "tui",
     "highlight",
@@ -1206,10 +1221,7 @@ fn interfaces_has_no_built_or_for_now_phrasing() {
 
 #[test]
 fn interfaces_no_arguments_sentence_matches_the_binary() {
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_ptal"))
-        .stdin(std::process::Stdio::null())
-        .output()
-        .unwrap();
+    let out = isolated_ptal(&[]);
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty(), "bare ptal wrote to stdout");
     assert!(String::from_utf8(out.stderr).unwrap().contains("\"usage\""));

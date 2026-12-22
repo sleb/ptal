@@ -5,9 +5,9 @@ ptal is a terminal tool for reviewing a throwaway text file, usually a markdown 
 This document is the end-to-end view: the layering, how comments follow edits, the cross-cutting rules and distribution. Each component's invariants and contract are in its own doc under [docs/components/](docs/components/model.md).
 
 ```
-        ┌─────────┐      ┌─────────┐
-        │   tui   │      │   cli   │        front ends (no business rules)
-        └────┬────┘      └────┬────┘
+        ┌─────────┐      ┌─────────┐      ┌────────┐
+        │   tui   │      │   cli   │─────►│ config │   config file & env facts
+        └────┬────┘      └────┬────┘      └────────┘
              └───────┬────────┘
                ┌─────▼─────┐
                │  review   │   the only write path; enforces invariants
@@ -24,6 +24,7 @@ This document is the end-to-end view: the layering, how comments follow edits, t
 
 - Dependencies point downward only. `model` depends on nothing in the crate.
 - `tui` and `cli` never use `store` directly. They use `anchor` only for read-only mapping (the TUI keeps its cursor in place across a re-read) and never to change data.
+- `cli` loads and validates the config file through `config`; a broken config is refused before store, terminal or author checks. `config` depends only on `error`, `serde` and `toml`, never on `store`, `review`, `tui`, `cli` or ratatui.
 - `cli` only constructs the `Store` (in `main` and in tests) to build `Reviews`.
 
 ## Key idea: revisions and anchoring
@@ -55,6 +56,7 @@ No trait is built for other presentations while there is one.
 - [`anchor`](docs/components/anchor.md) — pure functions mapping line ranges between revisions, and listing what changed.
 - [`store`](docs/components/store.md) — persistence: the data dir, atomic `review.json`, the lock and the `revisions/` snapshots.
 - [`review`](docs/components/review.md) — the application core and the only write path: threads, turns, closing, `wait`, and the typed errors.
+- [`config`](docs/components/config.md) — the user config file: path resolution, strict TOML validation and defaults.
 - [`cli`](docs/components/cli.md) — the agent-facing front end: commands, JSON output, exit codes and `--help`.
 - [`tui`](docs/components/tui.md) — the human front end: the interactive review, live refresh, and rendering.
 - [`highlight`](docs/components/highlight.md) — markdown structure styling for the file view, under `tui`.

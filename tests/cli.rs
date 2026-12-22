@@ -10,6 +10,7 @@ struct Sandbox {
     _tmp: tempfile::TempDir,
     data: PathBuf,
     file: PathBuf,
+    config: PathBuf,
 }
 
 fn sandbox(content: &str) -> Sandbox {
@@ -17,10 +18,12 @@ fn sandbox(content: &str) -> Sandbox {
     let file = tmp.path().join("plan.md");
     fs::write(&file, content).unwrap();
     let data = tmp.path().join("data");
+    let config = tmp.path().join("config.toml");
     Sandbox {
         _tmp: tmp,
         data,
         file,
+        config,
     }
 }
 
@@ -29,7 +32,10 @@ impl Sandbox {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_ptal"));
         cmd.args(args)
             .env("PTAL_DATA_DIR", &self.data)
-            .env_remove("PTAL_AUTHOR");
+            .env("PTAL_CONFIG", &self.config)
+            .env_remove("PTAL_AUTHOR")
+            .env_remove("PTAL_ENTER")
+            .env_remove("NO_COLOR");
         cmd
     }
 
@@ -195,14 +201,18 @@ fn a_closed_stdout_pipe_ends_quietly() {
     assert_eq!(stderr(&out), "", "no panic message on a closed pipe");
 }
 
-/// A process with no resolvable data directory.
+/// A process with no resolvable data directory or config file.
 fn without_data_dir(args: &[&str]) -> Output {
+    let tmp = tempfile::tempdir().unwrap();
     Command::new(env!("CARGO_BIN_EXE_ptal"))
         .args(args)
+        .env("PTAL_CONFIG", tmp.path().join("missing.toml"))
         .env_remove("PTAL_DATA_DIR")
         .env_remove("XDG_DATA_HOME")
         .env_remove("HOME")
         .env_remove("PTAL_AUTHOR")
+        .env_remove("PTAL_ENTER")
+        .env_remove("NO_COLOR")
         .output()
         .unwrap()
 }
@@ -376,12 +386,47 @@ fn skill_takes_no_arguments() {
 
 #[test]
 fn skill_needs_no_data_dir() {
-    let out = Command::new(env!("CARGO_BIN_EXE_ptal"))
-        .arg("skill")
-        .env_remove("PTAL_DATA_DIR")
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("HOME")
-        .output()
-        .unwrap();
+    let out = without_data_dir(&["skill"]);
     assert!(out.status.success(), "{}", stderr(&out));
+}
+
+#[test]
+fn a_malformed_config_fails_before_the_command_or_tui_does_its_work() {
+    let sb = sandbox("one\n");
+    fs::write(&sb.config, "enter = [\n").unwrap();
+    let config = sb.config.to_str().unwrap();
+
+    for args in [&["comments", "FILE"][..], &["FILE"]] {
+        let out = sb.run(args);
+        assert_failure(&out, 1, "config_invalid");
+        assert!(stderr(&out).contains(config), "{}", stderr(&out));
+    }
+}
+
+#[test]
+fn an_unknown_config_key_names_the_file_and_key() {
+    let sb = sandbox("one\n");
+    fs::write(&sb.config, "bogus = 1\n").unwrap();
+
+    let out = sb.run(&["comments", "FILE"]);
+
+    assert_failure(&out, 1, "config_invalid");
+    let err = stderr(&out);
+    assert!(err.contains(sb.config.to_str().unwrap()), "{err}");
+    assert!(err.contains("bogus"), "{err}");
+}
+
+#[test]
+fn help_version_usage_and_skill_do_not_read_the_config() {
+    let sb = sandbox("one\n");
+    fs::write(&sb.config, "bogus = 1\n").unwrap();
+
+    for flags in [&["--help"][..], &["--version"]] {
+        let out = sb.run(flags);
+        assert!(out.status.success(), "{flags:?}: {}", stderr(&out));
+        assert_eq!(stderr(&out), "", "{flags:?}");
+    }
+    assert_failure(&sb.run(&["comments"]), 2, "usage");
+    let skill = sb.run(&["skill"]);
+    assert!(skill.status.success(), "{}", stderr(&skill));
 }
