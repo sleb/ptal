@@ -47,6 +47,16 @@ use normal::{is_leave, normal_key, visual_key};
 use overlay::{overlay_key, review_rows, state_name};
 use threads::panel_key;
 
+/// Effective comment-box enter-key behavior for the running terminal.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum EnterKeys {
+    /// `enter` saves; `shift+enter` and `alt+enter` start a new line.
+    Save,
+    /// `enter` starts a new line; `ctrl+s` saves.
+    #[default]
+    Newline,
+}
+
 /// What the user is doing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
@@ -335,6 +345,8 @@ pub struct App {
     file: String,
     /// Who the comments will be written as, shown in the input box.
     author: String,
+    /// How `enter` behaves in every comment box.
+    enter_keys: EnterKeys,
     /// Every thread of the file, resolved and outdated included, in store
     /// order. Re-read from disk after each write; never patched locally.
     threads: Vec<ThreadView>,
@@ -495,13 +507,29 @@ impl Mods {
         self.0.contains(KeyModifiers::CONTROL)
     }
 
+    /// Alt is held, AltGr excluded for characters by [`Mods::of`].
+    fn alt(self) -> bool {
+        self.0.contains(KeyModifiers::ALT)
+    }
+
     /// Ctrl or alt is held, AltGr excluded.
     fn chord(self) -> bool {
-        self.ctrl() || self.0.contains(KeyModifiers::ALT)
+        self.ctrl() || self.alt()
     }
 
     fn shift(self) -> bool {
         self.0.contains(KeyModifiers::SHIFT)
+    }
+
+    /// No modifier at all.
+    fn plain(self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Super, hyper or meta is held.
+    fn extra(self) -> bool {
+        self.0
+            .intersects(KeyModifiers::SUPER | KeyModifiers::HYPER | KeyModifiers::META)
     }
 }
 

@@ -6,6 +6,8 @@ workflow publishes that section as the GitHub Release notes. See
 
 ## Unreleased
 
+- TUI: the comment box's `enter` key adapts to the terminal. Where the terminal reports modified enter (the kitty keyboard protocol) `enter` saves and `shift+enter` / `alt+enter` start a new line; elsewhere `enter` starts a new line and `ctrl+s` saves. `ctrl+s` always saves. `--enter auto|save|newline` and `PTAL_ENTER` override detection.
+
 ## 0.4.1 - 2026-10-24
 
 Packaging fix only; no code changes. The published crate's file set differs from 0.4.0 (see below).

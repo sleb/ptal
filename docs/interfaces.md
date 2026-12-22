@@ -28,7 +28,7 @@ acceptance criteria and link here instead of restating commands.
 | Jump between threads | n/a | `]` / `[`: next / previous threaded line, no wrap | none |
 | List resolved threads | `ptal comments <file> --all` | Shown in the panel (`resolved by <name>`, dimmed) and as `○` in the gutter | `view(include_resolved=true)` |
 | Comment on one line | `ptal add <file> --lines N "text" --as <name>` | `enter` on an unthreaded line (or `a` in the thread panel), type, `ctrl+s` saves, `esc` (or `ctrl+c`) cancels. See [The comment box](#the-comment-box) | `add_thread` |
-| Edit the draft | n/a | Arrow keys, `Home`/`End`, `backspace`/`delete`, `enter` for a new line; AltGr characters and pastes insert as text. See [The comment box](#the-comment-box) | none |
+| Edit the draft | n/a | Arrow keys, `Home`/`End`, `backspace`/`delete`, `shift+enter`/`alt+enter` (or `enter` where modified enter isn't reported) for a new line; AltGr characters and pastes insert as text. See [The comment box](#the-comment-box) | none |
 | Comment on a range | `ptal add <file> --lines A-B "text" --as <name>` | `v` (or `V`) starts a line selection; movement extends it; `enter` opens the box (`Comment on lines A-B`); `ctrl+s` saves; `esc` leaves. See [Visual select](#visual-select) | `add_thread` |
 | Resolve a thread | `ptal resolve <file> <id> --as <name> [--note "..."]` (`already_resolved` if resolved) | `x` in the thread panel resolves the selected thread (no note; already resolved: footer says so) | `resolve` |
 | Reply to a thread | `ptal reply <file> <id> "text" --as <name>` (reopens a resolved thread) | `r` in the thread panel replies to the selected thread (the box says `Reply to <id>`); `ctrl+s` saves, `esc` (or `ctrl+c`) cancels as for a new comment | `reply` |
@@ -84,9 +84,22 @@ blank lines and trailing whitespace dropped), `esc` (or `ctrl+c`) cancels. With
 text in the box the first press asks and a second discards; any other key keeps
 the draft.
 
+Every box follows the same enter keys. Where the terminal reports modified
+enter (the kitty keyboard protocol, enabled by ptal when detected), plain
+`enter` saves and `shift+enter` / `alt+enter` start a new line; `ctrl+enter` is
+unbound. Otherwise (the auto fallback, or `newline`) `enter` starts a new line,
+as before. `ctrl+s` always saves. `--enter auto|save|newline` and `PTAL_ENTER`
+override detection: `save` skips the query and pushes the protocol best-effort
+(on a terminal that cannot report modified enter, modified enter arrives as
+`enter`), `newline` skips it, and `auto` queries the terminal. Multi-line
+pastes need the terminal's bracketed paste: without it a pasted newline is an
+`enter`, so forced `save` can save the first line and leave the rest to Normal
+mode.
+
 Editing: `←`/`→` move by grapheme cluster, `↑`/`↓` by screen row (keeping the
 column), `Home`/`End` to the line's start / end; `backspace`/`delete` remove
-(and join lines); `enter` starts a new line. Characters typed with AltGr insert
+(and join lines); `shift+enter`/`alt+enter` start a new line where the terminal
+reports modified enter, else `enter` does. Characters typed with AltGr insert
 as text, so `[ ] { } \| @ ~ \` and the backtick work on AltGr layouts (see "Keys typed with
 AltGr"). Pasting inserts the text at the cursor in one step: line breaks kept,
 tabs kept (shown as four spaces), other control characters dropped, so a paste

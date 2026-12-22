@@ -151,7 +151,7 @@ mod tests {
     use super::*;
     use crate::review::View;
     use crate::tui::app::fixtures::*;
-    use crate::tui::app::{Event, update};
+    use crate::tui::app::{Event, OVERLAY_CHROME_ROWS, update};
     use crate::tui::test_support::*;
 
     // --- help ---
@@ -275,7 +275,8 @@ mod tests {
         send(&mut a, [press(KeyCode::End)]);
         assert_eq!(help_scroll(&a), max);
 
-        send(&mut a, [Event::Resize(80, 40)]);
+        let tall = u16::try_from(a.help_rows().len() + OVERLAY_CHROME_ROWS).unwrap();
+        send(&mut a, [Event::Resize(80, tall)]);
         assert_eq!(help_scroll(&a), 0, "a taller window fits it all");
     }
 

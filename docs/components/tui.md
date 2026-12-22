@@ -26,9 +26,9 @@ The types, fields and variants are in rustdoc (`cargo doc --open`, start at `pta
   - A table too wide shares the width fairly and wraps cells in their columns.
   - Every row is equally wide, so a table is shown laid out or raw as a whole.
 - `tui::keys`: the help listing.
-  - `HELP` is a `const` table of every key bound in Normal mode and the thread panel; `rows(width)` lays it out.
-  - The handlers are the behavior and `HELP` the documentation.
-  - A probe test in `tui::app` presses every candidate key and fails on an unlisted key or a dead listed one. `tests/docs.rs` ties the listing to README and the interface map.
+  - `HELP` is a `const` table of every key bound in Normal mode and the thread panel, plus the comment box's save, newline and cancel keys; `rows(width)` lays it out.
+  - The handlers are the behavior and `HELP` the documentation. The comment box section describes both enter modes statically; the box's border hints show the active one.
+  - A probe test in `tui::app` presses every candidate key in Normal mode and the panel and fails on an unlisted key or a dead listed one. `tests/docs.rs` ties the listing to README and the interface map.
 - `tui::search`: `find` and `emphasize`, pure.
   - Matching is smart-case and folds one `char` at a time, so ranges are valid byte ranges.
   - The `/` prompt re-searches from where it was opened, never from the live cursor. `esc` restores that place and `enter` keeps the position and sets the active search.
@@ -47,6 +47,7 @@ The types, fields and variants are in rustdoc (`cargo doc --open`, start at `pta
 - Scroll intent is read once (`Scroll::of`); each mode maps it to its own move. `]`/`[` and `}`/`{` share one `nearest` helper.
 - A thread covers its range as `view` maps it to the file as last re-read, whatever its state. The gutter marker is the strongest over its threads: waiting, open, resolved.
 - A hand-off or close box saves even when blank; a comment does not.
+- In every comment box, `enter` follows `App::enter_keys`: in `EnterKeys::Newline` (the default) it starts a new line and `ctrl+s` saves; in `EnterKeys::Save`, plain `enter` saves, `shift+enter` and `alt+enter` start a new line, and `ctrl+enter` is unbound. `ctrl+s` always saves.
 - A close with no verdict is still sent, so the core's `MissingVerdict` is the one rule.
 - The TUI never checks the turn itself: its state can be a refresh behind, so the core decides and a refusal shows like any failed write.
 - Submodules each add an `impl App` block and their own tests: `state`, `layout`, `normal`, `find`, `threads`, `input`, `overlay`. Fixtures shared across `tui` modules are in `tui::test_support`.
@@ -56,12 +57,12 @@ The types, fields and variants are in rustdoc (`cargo doc --open`, start at `pta
 - A write's result comes back as an event carrying the one `View` the driver re-read. The app takes its lines, hash, threads, review and changes.
 - A re-read keeps you in place: the cursor, `top`, a selection's anchor and the search prompt's origin are mapped through an `anchor::Diff` of the old lines to the new, then clamped.
 - A re-read also keeps the panel on its thread by id, never touches a draft, and clears a close box's confirmation.
-- The driver's `load` returns the one `Reviews::view` before the terminal is touched. `open` builds the `App` from it and highlights only markdown, with color wanted.
+- The driver's `load` returns the one `Reviews::view` before the terminal is touched. `open` builds the `App` from it, the resolved `EnterKeys`, and highlights only markdown, with color wanted.
 - `step(app, event, reviews, file, author)` is the only place effects are performed.
 - Each write goes through `review`, against `app.seen()` for new threads, hand-offs and closes. It is followed by one `view` re-read and comes back as an event.
 - A write refused with `FileChanged` re-reads at once and then reports the error, so the draft stays and the next save is made against what is now shown.
 - `run` draws, polls events until the next check is due (`POLL_INTERVAL` after the last), and `step`s an event if one came. It redraws only after something that changed the screen.
-- Setup turns on raw mode, the alternate screen and bracketed paste (best-effort), so a paste is one `Event::Paste`, not keys.
+- Setup turns on raw mode, the alternate screen and bracketed paste (best-effort), so a paste is one `Event::Paste`, not keys; when `App::enter_keys` is `Save`, it also pushes the kitty keyboard protocol's disambiguating flag best-effort, and restore pops it first only if the push succeeded. Without bracketed paste a multi-line paste arrives as keys, so a pasted newline saves in `Save` mode; forced `save` documents that limit.
 
 ## Live refresh
 - `refresh` takes `Reviews::stamp`. Only when that differs from the last one does it run a full `view` and send `Refreshed`.
@@ -86,7 +87,7 @@ The types, fields and variants are in rustdoc (`cargo doc --open`, start at `pta
 - `top` never leaves blank rows below the last line while earlier lines could fill them. The panel never moves the cursor.
 - In `Input`, after every event (resizes included) the draft's `scroll` shows its cursor row and leaves no blank rows below the text.
 - A failed write keeps the draft and mode and shows the error (in `Input`, on the box's bottom border; elsewhere in the footer). Nothing is lost silently.
-- The terminal is restored on every exit path: raw mode, the alternate screen and bracketed paste are undone in the reverse of setup, each step tried even if one fails.
+- The terminal is restored on every exit path: keyboard enhancement flags (when pushed), bracketed paste, the alternate screen and raw mode are undone in the reverse of setup, each step tried even if one fails.
 - `TerminalSession` restores on drop (normal return, `?`, unwinding), and a chained panic hook restores before the panic message prints. `SIGTERM`/`SIGHUP` skip both and are not handled.
 - Display only; never mutates the reviewed file.
 - A new thread, hand-off or close is written against the content on screen (`App::seen`), so a hand-off or close records what the human was shown as their last look, and a thread lands on the lines they saw.
@@ -104,7 +105,7 @@ Unit-test fixtures (key events, apps, views, threads, comments, review statuses)
 - Screen rows, the clamp and key effects are identical with highlighting on and off. The help probe ties `tui::keys::HELP` to the key handlers.
 - `tui::render`: `TestBackend` snapshots (inline expected strings) cover Normal, Visual, Panel and Input rendering, and gutter glyphs and styles.
 - The snapshots include the selection highlight on wrapped and table rows before and after a resize, and the comment box wrapping, growing and scrolling its draft.
-- The banner and the review overlay are covered in `tui::render` and `tui::app`. The footer hints are pinned by the `tui::render` snapshots.
+- The banner and the review overlay are covered in `tui::render` and `tui::app`. The footer hints and the comment box's bottom-border hints in both enter modes are pinned by the `tui::render` snapshots.
 - `tui::draft`: examples of its rows and cursor cell by width, of cluster and row moves and of paste normalization (tabs as 4-cell clusters).
 - A `tui::draft` property over a fixed multi-line draft (one line tab-indented) checks that every cluster boundary is reachable by `↓` then `→` and editable there.
 - `tui::wrap`: examples plus a property test over a fixed corpus (ASCII, CJK, emoji, tabs, long words) and widths 1..=12. Rows join back to the line and each fits the width.
@@ -117,6 +118,7 @@ Unit-test fixtures (key events, apps, views, threads, comments, review statuses)
 - `tests/docs.rs` ties the help listing to README's key tables and the interface map, and keeps every interface-map cell short.
 - Driver: `enter_screen`/`leave_screen` are checked for the bracketed-paste escape sequences (`ESC[?2004h`/`ESC[?2004l`, off before leaving the alternate screen) written to a `Vec<u8>`.
 - The terminal guard and panic hook are tested with injected `restore` functions. `tests/panic_hook.rs` is its own process because the panic hook is global.
+- `tui` root tests `EnterPreference` parsing and resolution with an injected detector, never a real terminal.
 
 ### `tests/tui.rs`
 - Scripted rounds through `step` against a real `Reviews`.

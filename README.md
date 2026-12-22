@@ -123,8 +123,9 @@ Comment box:
 
 | Key | Action |
 |---|---|
-| `enter` | New line |
-| `ctrl+s` | Save |
+| `enter` | Save where the terminal reports modified enter; otherwise new line |
+| `shift+enter` / `alt+enter` | New line where the terminal reports modified enter |
+| `ctrl+s` | Save (always) |
 | `esc` (or `ctrl+c`) | Cancel; with text in the box, press it twice (the first asks, any key in between keeps the draft) |
 | `←` / `→`, `↑` / `↓`, `Home` / `End` | Move by character, by screen row, to the line's start / end; `backspace` / `delete` remove (and join lines) |
 | Paste | Insert the pasted text, line breaks and tabs included |
@@ -162,8 +163,11 @@ Help and review overlays:
 
 ### Comments and threads
 
-- A comment can span several paragraphs: `enter` starts a new line and
-  `ctrl+s` saves. Leading blank lines and trailing whitespace are dropped.
+- On a terminal that reports modified enter (the kitty keyboard protocol), ptal enables it: `enter` saves and `shift+enter` / `alt+enter` starts a new line. On other terminals `enter` starts a new line and `ctrl+s` saves. `ctrl+s` always saves. Choose with `--enter auto|save|newline` or `PTAL_ENTER`; forcing `save` on a terminal that cannot report modified enter makes `enter` save and modified enter arrive as `enter`. Multi-line pastes need bracketed paste: without it a pasted newline is an `enter`, so forced `save` can save the first line and leave the rest as Normal-mode keys.
+- A comment can span several paragraphs: start a new line with
+  `shift+enter` / `alt+enter` (or `enter` where modified enter is not
+  reported), and save with `ctrl+s` (or `enter` where it is). Leading blank
+  lines and trailing whitespace are dropped.
 - With text in the box, `esc` asks first; a second `esc` discards the draft
   and any other key keeps it.
 - Text wraps inside the box, which grows with it up to 10 rows (and never

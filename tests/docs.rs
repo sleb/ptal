@@ -88,6 +88,25 @@ fn every_help_key_is_in_readme_and_interfaces() {
 }
 
 #[test]
+fn readme_and_interfaces_describe_the_enter_key_override() {
+    for (doc, text) in [
+        ("README.md", read("README.md")),
+        ("docs/interfaces.md", read("docs/interfaces.md")),
+    ] {
+        for needle in [
+            "`--enter",
+            "PTAL_ENTER",
+            "`shift+enter`",
+            "`alt+enter`",
+            "kitty",
+            "bracketed paste",
+        ] {
+            assert!(text.contains(needle), "{doc} lacks {needle:?}");
+        }
+    }
+}
+
+#[test]
 fn a_missing_key_is_reported_with_its_section() {
     let tokens: HashSet<&str> = ["j", "k"].into();
     let missing = missing_keys(&tokens);

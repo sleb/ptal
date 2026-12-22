@@ -13,6 +13,7 @@
 
 pub mod app;
 pub mod draft;
+pub use app::EnterKeys;
 pub mod highlight;
 pub mod keys;
 pub mod panel;
@@ -28,16 +29,20 @@ use std::io::{self, Write};
 use std::ops::ControlFlow;
 use std::panic;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, EnableBracketedPaste, Event as TermEvent,
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+    supports_keyboard_enhancement,
 };
 
 use crate::error::{Error, Result};
@@ -46,6 +51,53 @@ use crate::review::{Clock, POLL_INTERVAL, ReviewStatus, Reviews, Stamp, ThreadWr
 
 use app::{App, Effect, Event, update};
 use render::render;
+
+/// The requested comment-box enter-key preference, before terminal detection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnterPreference {
+    /// Use enhanced keys when the terminal supports them; legacy keys otherwise.
+    Auto,
+    /// Always use enhanced keys: `enter` saves, modified enter starts a new line.
+    Save,
+    /// Always use legacy keys: `enter` starts a new line, `ctrl+s` saves.
+    Newline,
+}
+
+impl EnterPreference {
+    /// Parse one of `auto`, `save` or `newline`, trimming outer whitespace.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "auto" => Some(Self::Auto),
+            "save" => Some(Self::Save),
+            "newline" => Some(Self::Newline),
+            _ => None,
+        }
+    }
+
+    /// Resolve to the effective [`EnterKeys`], asking `supports_enhanced`
+    /// only for [`EnterPreference::Auto`].
+    pub fn resolve(self, supports_enhanced: impl FnOnce() -> bool) -> EnterKeys {
+        match self {
+            Self::Auto => {
+                if supports_enhanced() {
+                    EnterKeys::Save
+                } else {
+                    EnterKeys::Newline
+                }
+            }
+            Self::Save => EnterKeys::Save,
+            Self::Newline => EnterKeys::Newline,
+        }
+    }
+}
+
+/// Resolve `preference` against the terminal, querying its keyboard
+/// enhancement support only for [`EnterPreference::Auto`]. A query error or
+/// timeout counts as unsupported.
+#[must_use]
+pub fn resolve_enter_keys(preference: EnterPreference) -> EnterKeys {
+    preference.resolve(|| supports_keyboard_enhancement().unwrap_or(false))
+}
 
 /// Read `file`, all its threads (resolved ones included), the review's
 /// state and what changed since the human's last look, as one [`View`].
@@ -62,12 +114,21 @@ pub fn load<C: Clock>(reviews: &Reviews<C>, file: &Path) -> Result<View> {
 
 /// A fresh [`App`] over `view` of `file` on a terminal of `size` (cols,
 /// rows), its markdown structure highlighted when `file` is markdown
-/// ([`highlight::is_markdown`]) and `color` is wanted.
+/// ([`highlight::is_markdown`]) and `color` is wanted, with the comment box's
+/// enter key behaving as `enter_keys` says.
 #[must_use]
-pub fn open(view: View, file: &Path, author: &str, size: (u16, u16), color: bool) -> App {
+pub fn open(
+    view: View,
+    file: &Path,
+    author: &str,
+    size: (u16, u16),
+    color: bool,
+    enter_keys: EnterKeys,
+) -> App {
     App::open(view, author, size)
         .labeled(file.display().to_string())
         .highlighted(color && highlight::is_markdown(file))
+        .with_enter_keys(enter_keys)
 }
 
 /// Terminal (columns, rows), for sizing [`open`] before the
@@ -80,31 +141,46 @@ pub fn terminal_size() -> io::Result<(u16, u16)> {
 }
 
 /// Put the terminal into TUI mode: raw input on the alternate screen, with
-/// bracketed paste so a paste arrives as one [`TermEvent::Paste`].
-fn enter_terminal() -> io::Result<()> {
+/// bracketed paste so a paste arrives as one [`TermEvent::Paste`], and the
+/// kitty keyboard protocol when `enhanced` says modified keys are needed.
+/// Returns whether the keyboard enhancement flags were pushed.
+fn enter_terminal(enhanced: bool) -> io::Result<bool> {
     enable_raw_mode()?;
-    enter_screen(&mut io::stdout())
+    enter_screen(&mut io::stdout(), enhanced)
 }
 
 /// The escape sequences of [`enter_terminal`]: switch to the alternate
-/// screen and turn bracketed paste on. Bracketed paste is best-effort: a
-/// terminal without it still runs, and a paste there arrives as keys.
-fn enter_screen(out: &mut impl Write) -> io::Result<()> {
+/// screen, turn bracketed paste on and, when `enhanced`, ask for the kitty
+/// keyboard protocol's disambiguated keys. Bracketed paste and keyboard
+/// enhancement are best-effort: a terminal without either still runs, and
+/// legacy keys still work. Returns whether the enhancement flags were
+/// pushed, so restore pops only what was pushed.
+fn enter_screen(out: &mut impl Write, enhanced: bool) -> io::Result<bool> {
     execute!(out, EnterAlternateScreen)?;
     let _ = execute!(out, EnableBracketedPaste);
-    Ok(())
+    let pushed = enhanced
+        && execute!(
+            out,
+            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+        )
+        .is_ok();
+    Ok(pushed)
 }
 
 /// Undo [`enter_terminal`]. Idempotent and infallible: it runs from `Drop`
 /// and from the panic hook, where there is nobody to report to.
-fn restore_terminal() {
-    leave_screen(&mut io::stdout());
+fn restore_terminal(pushed: bool) {
+    leave_screen(&mut io::stdout(), pushed);
     let _ = disable_raw_mode();
 }
 
-/// Undo [`enter_screen`], in reverse: bracketed paste off, then back to the
-/// normal screen. Each step is tried even if the one before failed.
-fn leave_screen(out: &mut impl Write) {
+/// Undo [`enter_screen`], in reverse: pop keyboard enhancement flags if
+/// they were pushed, bracketed paste off, then back to the normal screen.
+/// Each step is tried even if the one before failed.
+fn leave_screen(out: &mut impl Write, pushed: bool) {
+    if pushed {
+        let _ = execute!(out, PopKeyboardEnhancementFlags);
+    }
     let _ = execute!(out, DisableBracketedPaste);
     let _ = execute!(out, LeaveAlternateScreen);
 }
@@ -164,8 +240,20 @@ pub fn run<C: Clock>(
     file: &Path,
     author: &str,
 ) -> io::Result<()> {
-    install_restore_hook(restore_terminal);
-    let _session = TerminalSession::new(enter_terminal, restore_terminal)?;
+    let enhanced = app.enter_keys() == EnterKeys::Save;
+    let pushed = Arc::new(AtomicBool::new(false));
+    let hook_pushed = Arc::clone(&pushed);
+    install_restore_hook(move || restore_terminal(hook_pushed.load(Ordering::Relaxed)));
+    let enter_pushed = Arc::clone(&pushed);
+    let restore_pushed = Arc::clone(&pushed);
+    let _session = TerminalSession::new(
+        move || {
+            let did = enter_terminal(enhanced)?;
+            enter_pushed.store(did, Ordering::Relaxed);
+            Ok(())
+        },
+        move || restore_terminal(restore_pushed.load(Ordering::Relaxed)),
+    )?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     let mut watch = Watch::default();
     let mut next_check = Instant::now();
@@ -419,7 +507,14 @@ mod tests {
             lines: vec!["# Title".into()],
             ..View::default()
         };
-        let app = open(view, Path::new(path), "scott", (40, 5), color);
+        let app = open(
+            view,
+            Path::new(path),
+            "scott",
+            (40, 5),
+            color,
+            EnterKeys::Newline,
+        );
         let row = &app.screen_rows()[0].text;
         row.spans.iter().all(|span| {
             row.style
@@ -427,6 +522,51 @@ mod tests {
                 .add_modifier
                 .contains(Modifier::BOLD)
         })
+    }
+
+    #[test]
+    fn enter_preference_parses_auto_save_and_newline_only() {
+        assert_eq!(EnterPreference::parse("auto"), Some(EnterPreference::Auto));
+        assert_eq!(EnterPreference::parse("save"), Some(EnterPreference::Save));
+        assert_eq!(
+            EnterPreference::parse("newline"),
+            Some(EnterPreference::Newline)
+        );
+        for bad in ["", " ", "SAVE", "legacy", "enter"] {
+            assert_eq!(EnterPreference::parse(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn enter_preference_auto_queries_once_and_overrides_skip_the_query() {
+        let calls = Cell::new(0);
+        let detect = |answer| {
+            calls.set(calls.get() + 1);
+            answer
+        };
+        assert_eq!(
+            EnterPreference::Auto.resolve(|| detect(true)),
+            EnterKeys::Save
+        );
+        assert_eq!(calls.get(), 1);
+        assert_eq!(
+            EnterPreference::Auto.resolve(|| detect(false)),
+            EnterKeys::Newline
+        );
+        assert_eq!(calls.get(), 2);
+
+        for (preference, expected) in [
+            (EnterPreference::Save, EnterKeys::Save),
+            (EnterPreference::Newline, EnterKeys::Newline),
+        ] {
+            let before = calls.get();
+            let resolved = preference.resolve(|| {
+                calls.set(calls.get() + 1);
+                true
+            });
+            assert_eq!(resolved, expected);
+            assert_eq!(calls.get(), before, "{preference:?} did not query");
+        }
     }
 
     #[test]
@@ -445,10 +585,22 @@ mod tests {
     fn entering_the_screen_switches_to_the_alternate_screen_and_bracketed_paste() {
         let mut out = Vec::new();
 
-        enter_screen(&mut out).unwrap();
+        assert!(!enter_screen(&mut out, false).unwrap());
 
         assert!(find(&out, b"\x1b[?1049h").is_some(), "{out:?}");
         assert!(find(&out, b"\x1b[?2004h").is_some(), "{out:?}");
+        assert!(find(&out, b"\x1b[>1u").is_none(), "{out:?}");
+    }
+
+    #[test]
+    fn entering_the_screen_with_enhanced_keys_pushes_disambiguate_flags() {
+        let mut out = Vec::new();
+
+        assert!(enter_screen(&mut out, true).unwrap());
+
+        assert!(find(&out, b"\x1b[?1049h").is_some(), "{out:?}");
+        assert!(find(&out, b"\x1b[?2004h").is_some(), "{out:?}");
+        assert!(find(&out, b"\x1b[>1u").is_some(), "{out:?}");
     }
 
     /// A terminal that takes everything but the bracketed-paste sequences.
@@ -473,19 +625,99 @@ mod tests {
     fn a_terminal_without_bracketed_paste_still_gets_the_alternate_screen() {
         let mut out = NoPaste::default();
 
-        enter_screen(&mut out).unwrap();
+        assert!(enter_screen(&mut out, true).unwrap());
 
         assert!(find(&out.0, b"\x1b[?1049h").is_some(), "{:?}", out.0);
+        assert!(find(&out.0, b"\x1b[>1u").is_some(), "{:?}", out.0);
+    }
+
+    /// A terminal whose writes of the keyboard-enhancement push fail.
+    #[derive(Default)]
+    struct NoPush(Vec<u8>);
+
+    impl Write for NoPush {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if find(buf, b">").is_some() {
+                return Err(io::Error::other("unsupported"));
+            }
+            self.0.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_failed_keyboard_push_is_not_reported_as_pushed() {
+        let mut out = NoPush::default();
+
+        assert!(!enter_screen(&mut out, true).unwrap());
+
+        assert!(find(&out.0, b"\x1b[?1049h").is_some(), "{:?}", out.0);
+        assert!(find(&out.0, b"\x1b[>1u").is_none(), "{:?}", out.0);
+    }
+
+    /// A terminal whose alternate-screen write fails.
+    #[derive(Default)]
+    struct NoAlt(Vec<u8>);
+
+    impl Write for NoAlt {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if find(buf, b"?1049h").is_some() {
+                return Err(io::Error::other("unsupported"));
+            }
+            self.0.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_failed_alternate_screen_never_pushes_keyboard_flags() {
+        let mut out = NoAlt::default();
+
+        assert!(enter_screen(&mut out, true).is_err());
+
+        assert!(find(&out.0, b"\x1b[>1u").is_none(), "{:?}", out.0);
     }
 
     #[test]
     fn leaving_the_screen_turns_bracketed_paste_off_before_the_alternate_screen() {
         let mut out = Vec::new();
 
-        leave_screen(&mut out);
+        leave_screen(&mut out, false);
 
         let paste = find(&out, b"\x1b[?2004l").expect("bracketed paste off");
         let screen = find(&out, b"\x1b[?1049l").expect("alternate screen left");
+        assert!(paste < screen, "{out:?}");
+        assert!(find(&out, b"\x1b[<1u").is_none(), "{out:?}");
+    }
+
+    #[test]
+    fn a_restore_with_no_push_does_not_pop_keyboard_flags() {
+        let mut out = Vec::new();
+
+        leave_screen(&mut out, false);
+
+        assert!(find(&out, b"\x1b[<1u").is_none(), "{out:?}");
+        assert!(find(&out, b"\x1b[?1049l").is_some(), "{out:?}");
+    }
+
+    #[test]
+    fn leaving_the_screen_with_enhanced_keys_pops_before_paste_and_the_screen() {
+        let mut out = Vec::new();
+
+        leave_screen(&mut out, true);
+
+        let pop = find(&out, b"\x1b[<1u").expect("enhanced keys popped");
+        let paste = find(&out, b"\x1b[?2004l").expect("bracketed paste off");
+        let screen = find(&out, b"\x1b[?1049l").expect("alternate screen left");
+        assert!(pop < paste, "{out:?}");
         assert!(paste < screen, "{out:?}");
     }
 

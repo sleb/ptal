@@ -9,7 +9,7 @@ use crate::model::{Entry, ReviewState, Side, State, Status};
 use crate::review::{ReviewStatus, ThreadView, View};
 use crate::tui::{highlight, table};
 
-use super::{App, Back, Marker, Mode, Target, review_rows, state_name};
+use super::{App, Back, EnterKeys, Marker, Mode, Target, review_rows, state_name};
 
 impl App {
     /// The screen over `view` (its lines, every thread, resolved ones
@@ -40,6 +40,7 @@ impl App {
             review: ReviewStatus::default(),
             file: String::new(),
             author: author.to_string(),
+            enter_keys: EnterKeys::Newline,
             threads: Vec::new(),
             changes: Vec::new(),
         };
@@ -54,6 +55,18 @@ impl App {
     pub fn labeled(mut self, file: impl Into<String>) -> Self {
         self.file = file.into();
         self
+    }
+
+    /// Make every comment box's `enter` key behave as `keys` says.
+    #[must_use]
+    pub fn with_enter_keys(mut self, keys: EnterKeys) -> Self {
+        self.enter_keys = keys;
+        self
+    }
+
+    /// How every comment box's `enter` key behaves.
+    pub fn enter_keys(&self) -> EnterKeys {
+        self.enter_keys
     }
 
     fn set_review(&mut self, review: ReviewStatus) {
