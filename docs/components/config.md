@@ -7,6 +7,7 @@
 - `config_path(&Facts)` resolves `PTAL_CONFIG`, then `$XDG_CONFIG_HOME/ptal/config.toml`, then `$HOME/.config/ptal/config.toml`. Blank variables count as unset; no usable base means no path.
 - `load(&Facts)` reads and validates the file into `LoadedConfig` (`path`, `exists`, `FileConfig`).
 - `resolve(loaded, &Facts, Flags)` applies flag > environment > config file > default once into `Settings`; each setting is a `Sourced<T>` with its value and `Source` (`Flag`, `Env`, `File`, `Default`).
+- `Settings::entries()` turns every setting into `Entry { key, value: SettingValue, source }` in stable order, which drives both renderings of `ptal config` and keeps output and tests from drifting from the settings.
 - `Error::ConfigInvalid` carries the file path, an optional dotted key and the reason; `ResolveError` reports an invalid non-blank environment override.
 
 ## Invariants
@@ -19,10 +20,11 @@
 ## Contract
 - `config_path`, `load` and `resolve` take only injected facts; nothing below `cli` reads the file or environment.
 - `Settings` exposes the resolved path, whether the file existed, and each effective setting with its source. The CLI passes values from it as plain arguments; `store`, `review` and `tui` never read config.
-- The only setting today is `enter` (`auto`, `save` or `newline`), with precedence `--enter` > `PTAL_ENTER` > file `enter` > `auto`.
+- The only setting today is `enter` (`auto`, `save` or `newline`), with precedence `--enter` > `PTAL_ENTER` > file `enter` > `auto`. `Settings::entries()` is the one list behind `ptal config` JSON and text output.
 
 ## Tests
 - Unit tests in `src/config.rs` pin path precedence and blank handling, missing and empty files, valid values, malformed TOML, non-UTF-8, unknown keys, invalid values and read errors.
 - Resolver tests pin flag > environment > file > default with each source, blank environment fall-through, and invalid `PTAL_ENTER` as an environment error.
-- `tests/cli.rs` drives the built binary with `PTAL_CONFIG`: a broken config is `config_invalid` exit `1` from a CLI command and from the TUI entry point, while `--help`, `--version`, usage errors and `ptal skill` do not read it; invalid `PTAL_ENTER` is `usage` exit `2` before the terminal check.
-- `src/cli.rs` tests show a file `enter` value reaching the TUI's effective `EnterKeys` without a terminal.
+- `Settings::entries()` tests pin the key, value and source for every source.
+- `tests/cli.rs` drives the built binary with `PTAL_CONFIG`: a broken config is `config_invalid` exit `1` from a CLI command, the TUI entry point and `ptal config`, while `--help`, `--version`, usage errors and `ptal skill` do not read it; invalid `PTAL_ENTER` is `usage` exit `2` before the terminal check; `ptal config` prints JSON off a TTY, takes no file argument, and works with no HOME or data dir.
+- `src/cli.rs` tests pin `ptal config` JSON and readable text for missing/found files and default/file/env/flag sources, its help, and a file `enter` value reaching the TUI's effective `EnterKeys` without a terminal.

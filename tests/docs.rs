@@ -108,6 +108,72 @@ fn readme_and_interfaces_describe_the_enter_key_override() {
 }
 
 #[test]
+fn readme_and_interfaces_describe_the_config_file_and_command() {
+    let readme = read("README.md");
+    let config = section(&readme, "## Configuration", "## Troubleshooting");
+    for needle in [
+        "`$XDG_CONFIG_HOME/ptal/config.toml`",
+        "`~/.config/ptal/config.toml`",
+        "`PTAL_CONFIG`",
+        "command-line flag",
+        "environment variable",
+        "config file",
+        "default",
+        "`config_invalid`",
+        "`enter`",
+        "`--enter`",
+        "`PTAL_ENTER`",
+        "`ptal config`",
+        "`--json`",
+        "\"path\"",
+        "\"exists\"",
+        "\"settings\"",
+        "\"value\"",
+        "\"source\"",
+    ] {
+        assert!(
+            config.contains(needle),
+            "README Configuration lacks {needle:?}"
+        );
+    }
+    let interfaces = read("docs/interfaces.md");
+    for needle in [
+        "### Configuration",
+        "`ptal config`",
+        "`config_invalid`",
+        "flag > environment > config file > default",
+        "no `<file>` argument",
+        "`--json`",
+        "\"path\"",
+        "\"exists\"",
+        "\"settings\"",
+        "\"value\"",
+        "\"source\"",
+        "`flag`",
+        "`env`",
+        "`file`",
+        "`default`",
+        "`wait`, `config` or `help`",
+    ] {
+        assert!(
+            interfaces.contains(needle),
+            "docs/interfaces.md lacks {needle:?}"
+        );
+    }
+    assert!(read("src/cli.rs").contains("\"config_invalid\""));
+    assert!(
+        section(&readme, "## Troubleshooting", "## Where data lives").contains("`config_invalid`")
+    );
+    let config_doc = read("docs/components/config.md");
+    for needle in ["Settings::entries()", "config_invalid", "ResolveError"] {
+        assert!(
+            config_doc.contains(needle),
+            "docs/components/config.md lacks {needle:?}"
+        );
+    }
+}
+
+#[test]
 fn a_missing_key_is_reported_with_its_section() {
     let tokens: HashSet<&str> = ["j", "k"].into();
     let missing = missing_keys(&tokens);

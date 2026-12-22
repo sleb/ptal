@@ -297,7 +297,7 @@ variable. ptal never guesses one.
 Output is JSON when stdout is not a terminal, or with --json, except
 `ptal skill`, which always prints markdown. Each command's help,
 `ptal <command> --help`, has its output shape, the errors it can return and
-examples: comments, add, reply, resolve, reopen, handoff, wait.
+examples: comments, add, reply, resolve, reopen, handoff, wait, config.
 
 To teach an agent this loop, save the skill: `ptal skill` prints it
 (`ptal skill --help` says where it goes).
@@ -313,6 +313,8 @@ Exit codes:
   1  runtime failure: file_unreadable, locked, unsupported_schema, io,
      corrupt, config_invalid, no_data_dir, not_a_terminal, terminal
 
+Config: $XDG_CONFIG_HOME/ptal/config.toml (default ~/.config/ptal/config.toml),
+or PTAL_CONFIG; missing means defaults, bad is config_invalid. See `ptal config`.
 Environment: PTAL_AUTHOR is the default --as name. Reviews are kept under
 PTAL_DATA_DIR, else $XDG_DATA_HOME/ptal, else ~/.local/share/ptal.
 PTAL_ENTER sets the comment-box enter key: auto, save or newline. --enter
@@ -362,6 +364,29 @@ save it again after upgrading ptal.
 Example (Claude Code; other agents use their own skills directory):
   mkdir -p ~/.claude/skills/ptal-review
   ptal skill > ~/.claude/skills/ptal-review/SKILL.md";
+
+const CONFIG_HELP: &str = "\
+Prints the config file path, whether it exists, and every effective setting
+with its value and source (flag, env, file or default). JSON when stdout is
+not a terminal, or with --json:
+
+  {\"path\": \"/home/me/.config/ptal/config.toml\" | null,
+   \"exists\": true,
+   \"settings\": {
+     \"enter\": {\"value\": \"auto\", \"source\": \"default\"}
+   }}
+
+On a terminal: the config path (found or missing) and one line per setting.
+The file is $XDG_CONFIG_HOME/ptal/config.toml (default
+~/.config/ptal/config.toml), or PTAL_CONFIG. A missing file means defaults;
+malformed TOML, unknown keys and invalid values are config_invalid.
+
+Example config file:
+  enter = \"auto\"
+
+Example:
+  ptal config
+  ptal config --json";
 
 #[derive(Debug, Subcommand)]
 enum Command {
@@ -459,6 +484,9 @@ enum Command {
     /// Print the agent skill for the review loop (markdown, not JSON).
     #[command(after_long_help = SKILL_HELP)]
     Skill,
+    /// Print the config path, existence and each setting's value and source.
+    #[command(after_long_help = CONFIG_HELP)]
+    Config,
 }
 
 /// `--side`: which side the CLI acts as. The agent unless told otherwise.
@@ -553,6 +581,8 @@ enum Output {
     Waited(Waited),
     /// The bundled skill: markdown in every mode, for no file.
     Skill,
+    /// The config path, existence and every effective setting.
+    Config(config::Settings),
 }
 
 impl Output {
@@ -561,6 +591,7 @@ impl Output {
     fn to_json(&self, file: &str) -> String {
         let value = match self {
             Output::Skill => return SKILL.to_string(),
+            Output::Config(settings) => return format!("{}\n", config_json(settings)),
             Output::Threads(view) => json!({
                 "file": file,
                 "revision": view.revision,
@@ -585,6 +616,7 @@ impl Output {
     fn to_text(&self) -> String {
         match self {
             Output::Skill => SKILL.to_string(),
+            Output::Config(settings) => config_text(settings),
             Output::Threads(view) => {
                 format!(
                     "{}\n{}",
@@ -625,6 +657,61 @@ impl Output {
             Output::Waited(Waited { review, .. }) => render_status(review),
         }
     }
+}
+
+/// The JSON document `ptal config` prints.
+fn config_json(settings: &config::Settings) -> serde_json::Value {
+    let path = settings
+        .path
+        .as_ref()
+        .map(|path| path.to_string_lossy().into_owned());
+    let entries: serde_json::Map<String, serde_json::Value> = settings
+        .entries()
+        .into_iter()
+        .map(|entry| {
+            let value = match entry.value {
+                config::SettingValue::String(value) => json!(value),
+                config::SettingValue::Bool(value) => json!(value),
+                config::SettingValue::Null => serde_json::Value::Null,
+            };
+            (
+                entry.key.to_string(),
+                json!({"value": value, "source": entry.source.as_str()}),
+            )
+        })
+        .collect();
+    json!({
+        "path": path,
+        "exists": settings.exists,
+        "settings": entries,
+    })
+}
+
+/// The readable terminal form of `ptal config`.
+fn config_text(settings: &config::Settings) -> String {
+    let mut text = String::new();
+    match &settings.path {
+        Some(path) => {
+            let state = if settings.exists { "found" } else { "missing" };
+            let _ = writeln!(text, "config: {} ({state})", path.display());
+        }
+        None => text.push_str("config: none (missing)\n"),
+    }
+    for entry in settings.entries() {
+        let value = match entry.value {
+            config::SettingValue::String(value) => value,
+            config::SettingValue::Bool(value) => value.to_string(),
+            config::SettingValue::Null => "null".to_string(),
+        };
+        let _ = writeln!(
+            text,
+            "{} = {}  ({})",
+            entry.key,
+            value,
+            entry.source.as_str()
+        );
+    }
+    text
 }
 
 /// `human's turn`, `agent's turn` or `closed: <verdict>`.
@@ -754,10 +841,15 @@ pub fn run<C: Clock, T: Ticker>(
             }
         }
     };
-    let result = match (cli.command, cli.file) {
-        (Some(command), _) => run_command(&command, env, out, json),
+    let result = match (&cli.command, &cli.file) {
+        (Some(Command::Config), _) => {
+            let settings = settings.as_ref().expect("settings load for config");
+            let output = Output::Config(settings.clone());
+            emit_output(&output, None, env, out, json)
+        }
+        (Some(command), _) => run_command(command, env, out, json),
         (None, Some(file)) => launch_tui(
-            &file,
+            file,
             settings.as_ref().expect("settings load for a file"),
             env,
         ),
@@ -820,13 +912,24 @@ fn run_command<C: Clock, T: Ticker>(
         | Command::Reopen { file, .. }
         | Command::Handoff { file, .. }
         | Command::Wait { file, .. } => Some(file),
-        Command::Skill => None,
+        Command::Skill | Command::Config => None,
     };
     let output = dispatch(command, env)?;
+    emit_output(&output, file.map(PathBuf::as_path), env, out, json)
+}
+
+/// Render an already-computed output to `out`.
+fn emit_output<C: Clock, T: Ticker>(
+    output: &Output,
+    file: Option<&Path>,
+    env: &Env<C, T>,
+    out: &mut dyn Write,
+    json: bool,
+) -> Result<(), Failure> {
     let canonical = match file {
         Some(file) => std::fs::canonicalize(file).map_err(|source| {
             Failure::Core(Error::FileUnreadable {
-                path: file.clone(),
+                path: file.to_path_buf(),
                 source,
             })
         })?,
@@ -946,6 +1049,7 @@ fn dispatch<C: Clock, T: Ticker>(command: &Command, env: &Env<C, T>) -> Result<O
             Ok(Output::Waited(reviews.wait(file, timeout, &env.ticker)?))
         }
         Command::Skill => Ok(Output::Skill),
+        Command::Config => unreachable!("config is handled before dispatch"),
     }
 }
 
@@ -1242,6 +1346,17 @@ mod tests {
         fn env_without_store(&self, tty: bool) -> Env<fn() -> String, SystemTicker> {
             Env {
                 reviews: None,
+                ..self.env(None, tty)
+            }
+        }
+
+        fn env_with_config(
+            &self,
+            config: config::Facts,
+            tty: bool,
+        ) -> Env<fn() -> String, SystemTicker> {
+            Env {
+                config,
                 ..self.env(None, tty)
             }
         }
@@ -2036,6 +2151,157 @@ c2  open  outdated  lines 3-4
         assert_eq!(out.error_code(), "not_found");
     }
 
+    // ---- ptal config -------------------------------------------------------
+
+    fn config_json(out: &Out) -> serde_json::Value {
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert_eq!(out.stderr, "");
+        out.json()
+    }
+
+    #[test]
+    fn config_default_json_reports_the_path_existence_and_every_setting() {
+        let fx = fixture("one\n");
+
+        let out = fx.run(&["config"]);
+
+        assert_eq!(
+            config_json(&out),
+            serde_json::json!({
+                "path": null,
+                "exists": false,
+                "settings": {
+                    "enter": {"value": "auto", "source": "default"}
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn config_json_reports_missing_and_found_files_and_sources() {
+        let fx = fixture("one\n");
+        let path = fx._tmp.path().join("config.toml");
+        let facts = config::Facts {
+            ptal_config: Some(path.to_string_lossy().into_owned()),
+            ..config::Facts::default()
+        };
+
+        let missing = fx.run_with(&["config"], &fx.env_with_config(facts.clone(), false));
+        assert_eq!(
+            config_json(&missing)["path"],
+            path.to_string_lossy().as_ref()
+        );
+        assert_eq!(config_json(&missing)["exists"], false);
+        assert_eq!(
+            config_json(&missing)["settings"]["enter"],
+            serde_json::json!({"value": "auto", "source": "default"})
+        );
+
+        fs::write(&path, "enter = \"save\"\n").unwrap();
+        let found = fx.run_with(&["config"], &fx.env_with_config(facts.clone(), false));
+        assert_eq!(config_json(&found)["exists"], true);
+        assert_eq!(
+            config_json(&found)["settings"]["enter"],
+            serde_json::json!({"value": "save", "source": "file"})
+        );
+
+        let env = config::Facts {
+            ptal_enter: Some("newline".into()),
+            ..facts
+        };
+        let overridden = fx.run_with(&["config"], &fx.env_with_config(env, false));
+        assert_eq!(
+            config_json(&overridden)["settings"]["enter"],
+            serde_json::json!({"value": "newline", "source": "env"})
+        );
+    }
+
+    #[test]
+    fn config_prints_json_off_a_terminal_and_with_auto_json_flag_on_a_terminal() {
+        let fx = fixture("one\n");
+
+        let piped = fx.run_with(&["config"], &fx.env(None, false));
+        assert_eq!(config_json(&piped)["path"], serde_json::Value::Null);
+
+        let forced = fx.run_with(&["config", "--json"], &fx.env(None, true));
+        assert_eq!(
+            config_json(&forced),
+            config_json(&piped),
+            "--json makes a TTY print the same JSON"
+        );
+    }
+
+    #[test]
+    fn config_on_a_tty_is_readable_text() {
+        let fx = fixture("one\n");
+        let path = fx._tmp.path().join("config.toml");
+
+        let none = fx.run_with(&["config"], &fx.env(None, true));
+        assert_eq!(
+            (none.code, none.stdout.as_str(), none.stderr.as_str()),
+            (0, "config: none (missing)\nenter = auto  (default)\n", "")
+        );
+
+        let facts = config::Facts {
+            ptal_config: Some(path.to_string_lossy().into_owned()),
+            ..config::Facts::default()
+        };
+        let missing = fx.run_with(&["config"], &fx.env_with_config(facts.clone(), true));
+        assert_eq!(
+            missing.stdout,
+            format!(
+                "config: {} (missing)\nenter = auto  (default)\n",
+                path.display()
+            )
+        );
+
+        fs::write(&path, "enter = \"save\"\n").unwrap();
+        let found = fx.run_with(&["config"], &fx.env_with_config(facts, true));
+        assert_eq!(
+            found.stdout,
+            format!("config: {} (found)\nenter = save  (file)\n", path.display())
+        );
+    }
+
+    #[test]
+    fn config_works_without_a_store_and_takes_no_file_argument() {
+        let fx = fixture("one\n");
+
+        let out = fx.run_with(&["config"], &fx.env_without_store(false));
+        assert_eq!(config_json(&out)["settings"]["enter"]["value"], "auto");
+
+        for args in [&["config", "FILE"][..], &["config", "--enter", "save"]] {
+            let bad = fx.run(args);
+            assert_eq!(bad.code, 2, "{args:?}: {}", bad.stderr);
+            assert_eq!(bad.error_code(), "usage", "{args:?}");
+        }
+    }
+
+    #[test]
+    fn config_help_documents_the_output_shape_sources_and_example_file() {
+        let fx = fixture("one\n");
+
+        let help = fx.run(&["config", "--help"]).stdout;
+
+        for needle in [
+            "\"path\"",
+            "\"exists\"",
+            "\"settings\"",
+            "\"value\"",
+            "\"source\"",
+            "flag",
+            "env",
+            "file",
+            "default",
+            "enter =",
+            "Example",
+            "PTAL_CONFIG",
+            "XDG_CONFIG_HOME",
+        ] {
+            assert!(help.contains(needle), "{needle}: {help}");
+        }
+    }
+
     /// Every subcommand, from clap, so a new one can't be missed.
     fn subcommands() -> Vec<String> {
         use clap::CommandFactory;
@@ -2291,6 +2557,9 @@ c2  open  outdated  lines 3-4
         for needle in [
             "PTAL_AUTHOR",
             "PTAL_ENTER",
+            "PTAL_CONFIG",
+            "XDG_CONFIG_HOME",
+            "config.toml",
             "XDG_DATA_HOME",
             "~/.local/share/ptal",
             "`enter`",

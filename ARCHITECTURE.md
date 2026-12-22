@@ -24,7 +24,7 @@ This document is the end-to-end view: the layering, how comments follow edits, t
 
 - Dependencies point downward only. `model` depends on nothing in the crate.
 - `tui` and `cli` never use `store` directly. They use `anchor` only for read-only mapping (the TUI keeps its cursor in place across a re-read) and never to change data.
-- `cli` loads and validates the config file through `config`, then resolves effective settings with their sources once; a broken config is refused before store, terminal or author checks. Settings reach `tui` and `store` as plain values; neither reads config or environment itself. `config` depends only on `error`, `serde` and `toml`, never on `store`, `review`, `tui`, `cli` or ratatui.
+- `cli` loads and validates the config file through `config`, then resolves effective settings with their sources once; a broken config is refused before store, terminal or author checks. Settings reach `tui` as plain values and nothing below `cli` reads the config file. `config` depends only on `error`, `serde` and `toml`, never on `store`, `review`, `tui`, `cli` or ratatui.
 - `cli` only constructs the `Store` (in `main` and in tests) to build `Reviews`.
 
 ## Key idea: revisions and anchoring
@@ -129,4 +129,3 @@ Each item links the issue that holds its detail.
 - Late comments: every comment records the round and turn it was written in, so one written after its side handed off shows as late (#143).
 - Highlight: code blocks by language, non-markdown files, front matter, a toggle key (#134); themes (#49).
 - Distribution: Windows, musl, signing, installers (#136).
-- Config setting for the comment box's enter keys (#47).

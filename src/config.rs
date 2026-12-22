@@ -123,6 +123,40 @@ pub struct Settings {
     pub enter: Sourced<EnterSetting>,
 }
 
+/// The effective value of one setting, ready to print as text or JSON.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettingValue {
+    /// A string value.
+    String(String),
+    /// A boolean value.
+    Bool(bool),
+    /// No value could be resolved.
+    Null,
+}
+
+/// One row of `ptal config`: a dotted key, its effective value and source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// The dotted config key.
+    pub key: &'static str,
+    /// The effective value.
+    pub value: SettingValue,
+    /// Where the value came from.
+    pub source: Source,
+}
+
+impl Settings {
+    /// Every setting in stable display order.
+    #[must_use]
+    pub fn entries(&self) -> Vec<Entry> {
+        vec![Entry {
+            key: "enter",
+            value: SettingValue::String(self.enter.value.as_str().to_string()),
+            source: self.enter.source,
+        }]
+    }
+}
+
 /// An environment override that is present but invalid.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolveError {
@@ -650,5 +684,65 @@ mod tests {
         assert_eq!(Source::Env.as_str(), "env");
         assert_eq!(Source::File.as_str(), "file");
         assert_eq!(Source::Default.as_str(), "default");
+    }
+
+    #[test]
+    fn settings_entries_list_every_setting_with_its_value_and_source() {
+        let defaults = resolve(loaded(None), &facts_with_enter(None), Flags::default()).unwrap();
+        assert_eq!(
+            defaults.entries(),
+            [Entry {
+                key: "enter",
+                value: SettingValue::String("auto".into()),
+                source: Source::Default,
+            }]
+        );
+
+        let file = resolve(
+            loaded(Some(EnterSetting::Save)),
+            &facts_with_enter(None),
+            Flags::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            file.entries(),
+            [Entry {
+                key: "enter",
+                value: SettingValue::String("save".into()),
+                source: Source::File,
+            }]
+        );
+
+        let env = resolve(
+            loaded(Some(EnterSetting::Save)),
+            &facts_with_enter(Some("newline")),
+            Flags::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            env.entries(),
+            [Entry {
+                key: "enter",
+                value: SettingValue::String("newline".into()),
+                source: Source::Env,
+            }]
+        );
+
+        let flag = resolve(
+            loaded(Some(EnterSetting::Auto)),
+            &facts_with_enter(Some("newline")),
+            Flags {
+                enter: Some(EnterSetting::Save),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            flag.entries(),
+            [Entry {
+                key: "enter",
+                value: SettingValue::String("save".into()),
+                source: Source::Flag,
+            }]
+        );
     }
 }

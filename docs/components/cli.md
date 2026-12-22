@@ -13,9 +13,10 @@
 - The comment-box enter preference is `--enter` (bare `ptal <FILE>` only), else `PTAL_ENTER`, else file `enter`, else auto. `config::resolve` records the value and source; `launch_tui` converts it to `EnterPreference`, resolves it with `tui::resolve_enter_keys` and passes the `EnterKeys` to `tui::open`.
 
 ## Commands
-- `comments`, `add`, `resolve`, `reply`, `reopen`, `handoff`, `wait`, `skill`.
+- `comments`, `add`, `resolve`, `reply`, `reopen`, `handoff`, `wait`, `skill`, `config`.
 - Bare `ptal <file>` launches the TUI (`args_conflicts_with_subcommands`); `--enter auto|save|newline` overrides its comment-box enter key. A file named like a subcommand is written `./name`.
 - `--lines` is `N` or `A-B`. Syntax errors are `usage`; range validity against the file is the core's `InvalidRange`.
+- `config` takes no `<file>` argument and no flags besides global `--json`; it needs no data directory. It prints the resolved path, whether the file exists, and `Settings::entries()` (key, value, source), as JSON off a TTY or with `--json`, or as readable text on a TTY.
 - There is no CLI close; only the human closes, in the TUI.
 
 ## Author
@@ -62,6 +63,12 @@
 - It takes no `--as` (a read) and no `--side` (only the agent waits).
 - It is one blocking call per turn, not a stream: an agent's command tool reads a command's output when it exits.
 
+### `config`
+- Prints `{"path", "exists", "settings": {"<dotted.key>": {"value", "source"}}}`. `path` is a string or `null`; `exists` is whether the file was read; sources are `flag`, `env`, `file` or `default`.
+- `value` is the effective value: a string, a boolean or `null`. Entries come from `Settings::entries()` in stable key order.
+- On a TTY (without `--json`) it prints `config: <path> (found|missing)` or `config: none (missing)`, then one `key = value  (source)` line per setting.
+- A broken config fails with `config_invalid` before this output; `--help` on the command documents the shape and an example file.
+
 ## Errors and exit codes
 - Errors are one line on stderr, `{"error": {"code", "message"}}`. On a TTY stderr they are readable text unless `--json` appears before `--`.
 - `Failure` is a `std::error::Error` (`thiserror`); its `Display` is the message.
@@ -85,8 +92,8 @@
 The commands, output shapes and exit codes above, with [docs/interfaces.md](../interfaces.md) as the table form.
 
 ## Tests
-- In-process tests in `src/cli.rs`: golden JSON, TTY rendering, the error table, help.
+- In-process tests in `src/cli.rs`: golden JSON, TTY rendering, the error table, help, config resolution reaching the TUI's `EnterKeys`, and both `config` output forms for missing/found files and every source.
 - Help tests pin the split: every `Failure::classify` code is in the top-level table, every subcommand is named there, and every subcommand's help says what it prints and has an example.
-- Process tests in `tests/cli.rs` cover streams, exit status and env; turns passing between the library (as the TUI writes them) and separate `ptal` processes; and a spawned `ptal wait` woken by another process's hand-off.
+- Process tests in `tests/cli.rs` cover streams, exit status and env; config loading, `config_invalid` precedence, `ptal config` output and exit behavior; turns passing between the library (as the TUI writes them) and separate `ptal` processes; and a spawned `ptal wait` woken by another process's hand-off.
 - `tests/docs.rs` runs the built binary against `skills/ptal-review/SKILL.md`: the commands, flags and JSON fields the skill names must exist in the help, and `ptal skill` must print the file byte for byte.
 - `tests/docs.rs` also keeps the contributor skills `internal`, so `npx skills` lists only `ptal-review`.

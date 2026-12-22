@@ -225,7 +225,8 @@ so any agent works. ptal never creates panes. For the full reference see
 `ptal --help` (the turn loop, concepts, exit codes, environment), each
 `ptal <command> --help` (output shape, errors, examples),
 [docs/interfaces.md](docs/interfaces.md) and
-[docs/protocol.md](docs/protocol.md).
+[docs/protocol.md](docs/protocol.md). `ptal config --json` reports the config
+path and every effective setting with its source.
 
 ```sh
 ptal comments plan.md          # open threads (--all includes resolved)
@@ -273,7 +274,42 @@ attributed. Output is JSON when stdout is not a terminal, or always with
 exit `2` means the invocation can be fixed, `1` is a runtime failure (see
 [docs/interfaces.md](docs/interfaces.md#exit-codes)).
 
+## Configuration
+
+ptal reads `$XDG_CONFIG_HOME/ptal/config.toml` (default
+`~/.config/ptal/config.toml`, on macOS too). Set `PTAL_CONFIG` to use another
+path. A missing file is fine: every setting has a default. Precedence is
+command-line flag, then environment variable, then config file, then the
+built-in default.
+
+The config file is strict TOML. A malformed file, an unknown key or an invalid
+value fails with `config_invalid` (exit `1`), naming the file and key, before
+the TUI takes over the screen. The setting today is `enter`, the comment box's
+enter key; `--enter` and `PTAL_ENTER` override it in that order:
+
+```toml
+enter = "auto"   # auto, save or newline; --enter and PTAL_ENTER win
+```
+
+`ptal config` prints the config path, whether it exists, and every effective
+setting with its value and source. It is readable on a terminal and JSON off a
+terminal or with `--json`:
+
+```sh
+ptal config          # path, found/missing, and key = value (source)
+ptal config --json   # JSON for scripts and agents
+```
+
+```json
+{"path": "/home/me/.config/ptal/config.toml", "exists": false,
+ "settings": {"enter": {"value": "auto", "source": "default"}}}
+```
+
 ## Troubleshooting
+
+**`config_invalid`: invalid config.** The config file has malformed TOML, an
+unknown key or an invalid value; the message names the file and key. Fix it,
+or remove `PTAL_CONFIG` to use the default path or defaults.
 
 **The agent keeps answering itself, or never sees a thread as waiting.** A
 thread is waiting on you when its last comment's author is not your `--as`

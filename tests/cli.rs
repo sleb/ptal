@@ -408,12 +408,38 @@ fn an_unknown_config_key_names_the_file_and_key() {
     let sb = sandbox("one\n");
     fs::write(&sb.config, "bogus = 1\n").unwrap();
 
-    let out = sb.run(&["comments", "FILE"]);
+    for args in [&["comments", "FILE"][..], &["FILE"]] {
+        let out = sb.run(args);
+        assert_failure(&out, 1, "config_invalid");
+        let err = stderr(&out);
+        assert!(err.contains(sb.config.to_str().unwrap()), "{err}");
+        assert!(err.contains("bogus"), "{err}");
+    }
+}
 
-    assert_failure(&out, 1, "config_invalid");
-    let err = stderr(&out);
-    assert!(err.contains(sb.config.to_str().unwrap()), "{err}");
-    assert!(err.contains("bogus"), "{err}");
+#[test]
+fn config_loads_from_the_xdg_path_when_ptal_config_is_unset() {
+    let sb = sandbox("one\n");
+    let xdg = sb._tmp.path().join("xdg");
+    let path = xdg.join("ptal").join("config.toml");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "enter = \"newline\"\n").unwrap();
+
+    let out = sb
+        .command(&["config"])
+        .env_remove("PTAL_CONFIG")
+        .env("XDG_CONFIG_HOME", &xdg)
+        .output()
+        .unwrap();
+
+    assert!(out.status.success(), "{}", stderr(&out));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["path"], path.to_string_lossy().as_ref());
+    assert_eq!(json["exists"], true);
+    assert_eq!(
+        json["settings"]["enter"],
+        serde_json::json!({"value": "newline", "source": "file"})
+    );
 }
 
 #[test]
@@ -456,4 +482,89 @@ fn an_invalid_ptal_enter_is_usage_before_the_terminal_check() {
 
     assert_failure(&out, 2, "usage");
     assert!(stderr(&out).contains("PTAL_ENTER"), "{}", stderr(&out));
+}
+
+#[test]
+fn config_prints_json_with_path_existence_and_sources_through_the_binary() {
+    let sb = sandbox("one\n");
+
+    let missing = sb.run_json(&["config"]);
+    assert_eq!(missing["path"], sb.config.to_string_lossy().as_ref());
+    assert_eq!(missing["exists"], false);
+    assert_eq!(
+        missing["settings"]["enter"],
+        serde_json::json!({"value": "auto", "source": "default"})
+    );
+
+    fs::write(&sb.config, "enter = \"save\"\n").unwrap();
+    let found = sb.run_json(&["config"]);
+    assert_eq!(found["exists"], true);
+    assert_eq!(
+        found["settings"]["enter"],
+        serde_json::json!({"value": "save", "source": "file"})
+    );
+
+    let out = sb
+        .command(&["config"])
+        .env("PTAL_ENTER", "newline")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let overridden: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        overridden["settings"]["enter"],
+        serde_json::json!({"value": "newline", "source": "env"})
+    );
+}
+
+#[test]
+fn config_needs_no_home_or_data_dir_and_setting_works_without_a_config_path() {
+    let out = Command::new(env!("CARGO_BIN_EXE_ptal"))
+        .arg("config")
+        .env_remove("PTAL_CONFIG")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("HOME")
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("PTAL_DATA_DIR")
+        .env_remove("PTAL_AUTHOR")
+        .env_remove("PTAL_ENTER")
+        .env_remove("NO_COLOR")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stderr(&out), "");
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({
+            "path": null,
+            "exists": false,
+            "settings": {
+                "enter": {"value": "auto", "source": "default"}
+            }
+        })
+    );
+}
+
+#[test]
+fn config_takes_no_file_argument_and_rejects_flags_that_are_not_global() {
+    let sb = sandbox("one\n");
+
+    assert_failure(&sb.run(&["config", "extra"]), 2, "usage");
+    assert_failure(&sb.run(&["config", "--enter", "save"]), 2, "usage");
+    let json = sb.run_json(&["config", "--json"]);
+    assert_eq!(json["exists"], false);
+}
+
+#[test]
+fn a_broken_config_makes_ptal_config_fail_with_config_invalid() {
+    let sb = sandbox("one\n");
+    fs::write(&sb.config, "enter = \"bogus\"\n").unwrap();
+
+    let out = sb.run(&["config"]);
+
+    assert_failure(&out, 1, "config_invalid");
+    let err = stderr(&out);
+    assert!(err.contains(sb.config.to_str().unwrap()), "{err}");
+    assert!(err.contains("enter"), "{err}");
 }
