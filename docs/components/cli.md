@@ -4,12 +4,12 @@
 
 ## Structure
 - The whole flow is `run(args, &Env, out, err) -> u8`.
-- The process facts are injected via `Env`: store, clock, ticker, `PTAL_AUTHOR`, `USER`, TTY/color flags and config facts (`PTAL_CONFIG`, `XDG_CONFIG_HOME`, `HOME`, `PTAL_ENTER`). Every path is therefore testable in-process, and `main` only fills `Env` from the real process.
+- The process facts are injected via `Env`: store, clock, ticker, `PTAL_AUTHOR`, TTY/color flags and config facts (`PTAL_CONFIG`, `XDG_CONFIG_HOME`, `HOME`, `PTAL_ENTER`, `USER`). Every path is therefore testable in-process, and `main` only fills `Env` from the real process.
 - The ticker comes from `Env.ticker`, the `T` of `Env<C, T>` (`SystemTicker` in `main`), so in-process tests never sleep.
 - After clap accepts the invocation, `run` loads and validates the config once for every command except `skill`, then resolves effective settings once with flag > env > file > default. A broken config fails with `config_invalid` before store, TTY, author or terminal checks; `--help`, `--version` and usage errors never read config.
 - `run` splits into `run_command` and `launch_tui`.
-- `launch_tui` refuses everything it can before the terminal is touched: no TTY on stdin and stdout (`not_a_terminal`), blank `$USER` (`missing_author`), unreadable file.
-- The TUI's author is `$USER` (via `Env.user`), never `PTAL_AUTHOR`.
+- `launch_tui` refuses everything it can before the terminal is touched: no TTY on stdin and stdout (`not_a_terminal`), no author (`missing_author`), unreadable file.
+- The TUI's author is config `author`, else a non-blank `$USER` (via `config::resolve` and `Settings.author`), never `PTAL_AUTHOR`; none is `Failure::MissingTuiAuthor` with the message naming config `author` and `$USER`.
 - The comment-box enter preference is `--enter` (bare `ptal <FILE>` only), else `PTAL_ENTER`, else file `enter`, else auto. `config::resolve` records the value and source; `launch_tui` converts it to `EnterPreference`, resolves it with `tui::resolve_enter_keys` and passes the `EnterKeys` to `tui::open`. Data commands validate the config file but do not resolve `PTAL_ENTER`, so a bad enter environment override never breaks them.
 
 ## Commands
@@ -21,7 +21,8 @@
 
 ## Author
 - Writes require `--as <name>` or `PTAL_AUTHOR` (blank counts as unset).
-- The CLI never invents an author and never reads `$USER`.
+- The CLI never invents an author, never reads `$USER`, and ignores config `author`; an agent cannot accidentally write as the human.
+- The TUI's author is config `author`, else `$USER`; `launch_tui` uses `Settings.author` and reports `missing_author` when neither is set.
 - Threads carry no `waiting_on` field. A thread is waiting on an agent when `Thread::is_waiting_on` its `--as` name: open, last comment by someone else, exact match.
 - The help says so and tells agents to use one stable name. A hand-off's `waiting` asks the same of the author handing off.
 

@@ -35,7 +35,8 @@ impl Sandbox {
             .env("PTAL_CONFIG", &self.config)
             .env_remove("PTAL_AUTHOR")
             .env_remove("PTAL_ENTER")
-            .env_remove("NO_COLOR");
+            .env_remove("NO_COLOR")
+            .env_remove("USER");
         cmd
     }
 
@@ -498,6 +499,44 @@ fn an_invalid_ptal_enter_is_usage_for_ptal_config_too() {
 }
 
 #[test]
+fn config_reports_the_user_environment_as_the_author_source() {
+    let sb = sandbox("one\n");
+    let out = sb.command(&["config"]).env("USER", "Bob").output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        json["settings"]["author"],
+        serde_json::json!({"value": "Bob", "source": "env"})
+    );
+}
+
+#[test]
+fn cli_ignores_the_configured_author_and_still_needs_as_or_ptal_author() {
+    let sb = sandbox("one\ntwo\n");
+    fs::write(&sb.config, "author = \"Alice\"\n").unwrap();
+    let file = sb.file.to_str().unwrap();
+
+    assert_failure(
+        &sb.run(&["add", "FILE", "--lines", "1", "Hi"]),
+        2,
+        "missing_author",
+    );
+    sb.run_json(&["add", "FILE", "--lines", "1", "Hi", "--as", "claude"]);
+    assert_failure(&sb.run(&["reply", "FILE", "c1", "Hi"]), 2, "missing_author");
+
+    let listed = sb.run_json(&["comments", file]);
+    assert_eq!(listed["threads"][0]["comments"][0]["author"], "claude");
+
+    let config = sb.command(&["config"]).env("USER", "Bob").output().unwrap();
+    assert!(config.status.success(), "{}", stderr(&config));
+    let json: serde_json::Value = serde_json::from_slice(&config.stdout).unwrap();
+    assert_eq!(
+        json["settings"]["author"],
+        serde_json::json!({"value": "Alice", "source": "file"})
+    );
+}
+
+#[test]
 fn an_invalid_ptal_enter_does_not_break_agent_commands() {
     let sb = sandbox("one\n");
     let file = sb.file.to_str().unwrap();
@@ -566,6 +605,7 @@ fn config_needs_no_home_or_data_dir_and_setting_works_without_a_config_path() {
         .env_remove("PTAL_AUTHOR")
         .env_remove("PTAL_ENTER")
         .env_remove("NO_COLOR")
+        .env_remove("USER")
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", stderr(&out));
@@ -577,6 +617,7 @@ fn config_needs_no_home_or_data_dir_and_setting_works_without_a_config_path() {
             "path": null,
             "exists": false,
             "settings": {
+                "author": {"value": null, "source": "default"},
                 "enter": {"value": "auto", "source": "default"}
             }
         })

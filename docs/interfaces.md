@@ -22,7 +22,7 @@ acceptance criteria and link here instead of restating commands.
 | See what changed since your last look | n/a (deliberate; see asymmetries) | Gutter markers `┃` (green, added or edited) and `-` (red, removed); footer `N changes`; `}`/`{` jump between changes. See [Changes since your last look](#changes-since-your-last-look) | `view` (`View.changes`) |
 | Search the file | n/a (the agent greps the file itself) | `/` opens a prompt and the cursor jumps live; `enter` keeps it, `esc` goes back; `n`/`N` step through matches. See [Search](#search) | none |
 | Quit | n/a (process exits) | `q`, or `ctrl+c` in Normal mode (in Visual mode they only leave the selection) | none |
-| List open threads | `ptal comments <file>` | Gutter glyph on covered lines: `●` open, `◆` waiting on you (last comment not by `$USER`), `○` resolved only | `view(include_resolved=false)` |
+| List open threads | `ptal comments <file>` | Gutter glyph on covered lines: `●` open, `◆` waiting on you (last comment not by your author), `○` resolved only | `view(include_resolved=false)` |
 | Read thread text | `comments` output: `revision`, the review's state (`review`), and per thread id, status, `state`, range, quote, comments; `revision` fields say which version of the file each part referred to | `enter` on a threaded line opens the thread panel: status, `outdated`, quote, every comment with author, time and body | `view` |
 | Open a thread's conversation | n/a | In the panel: `tab`/`shift+tab` select among the line's threads (wraps), `j`/`k` (`↓`/`↑`) scroll, `r` replies, `x` resolves, `o` reopens the selected thread, `esc` (or `q`, `ctrl+c`) closes | none |
 | Jump between threads | n/a | `]` / `[`: next / previous threaded line, no wrap | none |
@@ -47,7 +47,7 @@ acceptance criteria and link here instead of restating commands.
 
 | Concern | Agent (CLI) | Human (TUI) |
 |---|---|---|
-| Author | `--as <name>` or `PTAL_AUTHOR`; never invented | `$USER` |
+| Author | `--as <name>` or `PTAL_AUTHOR`; ignores config `author`; never invented | Config `author`, else `$USER`; `missing_author` if neither |
 | Output | JSON when stdout is not a TTY or with `--json` (`file` is the canonical path, non-UTF-8 bytes shown as U+FFFD); readable on a TTY | Rendered screen |
 | Errors | `{"error": {"code", "message"}}` on stderr when not a TTY or with `--json`; exit codes below | A failed write shows its message in the footer (on the comment box's bottom border while writing) and keeps the draft; startup failures print as the CLI does, before the screen is taken over |
 | Seeing the other side's writes | Every call reads from disk; `ptal wait` blocks until the human hands off or closes | Live refresh: the agent's writes and edits to the file appear without a restart. See [Seeing the other side's writes](#seeing-the-other-sides-writes) |
@@ -179,8 +179,10 @@ It exits `0` and needs no data directory. Off a TTY or with `--json`, it prints
 `{"path": string|null, "exists": bool, "settings": {"<dotted.key>":
 {"value": ..., "source": "flag"|"env"|"file"|"default"}}}`; on a TTY it prints
 the path (found or missing) and one `key = value  (source)` line per setting.
-The only setting today is `enter` (`auto`, `save` or `newline`; default
-`auto`). Sources are `flag`, `env`, `file` or `default`.
+Settings today are `author` (the TUI name: trimmed, blank falls back to
+`$USER`, unset is `null` with source `default`; CLI writes ignore it) and
+`enter` (`auto`, `save` or `newline`; default `auto`). Sources are `flag`,
+`env`, `file` or `default`.
 
 ### Learn the tool
 
@@ -260,9 +262,10 @@ the subcommand; to open a file with one of those names, write `./comments`.
 With no arguments, `ptal` exits `2` and writes only to stderr: help on a
 terminal, otherwise a JSON `usage` error whose message is the help. The
 `--json` flag is accepted with a file and has no effect on the TUI. Unlike
-the agent commands, the TUI takes its author from `$USER` only (never
-`PTAL_AUTHOR`); an unset or blank `$USER` is `missing_author`, reported before
-the terminal is taken over.
+the agent commands, the TUI takes its author from config `author`, else
+`$USER` (never `PTAL_AUTHOR`); with neither it exits with `missing_author`,
+reported before the terminal is taken over. CLI write commands ignore config
+`author` and require `--as` or `PTAL_AUTHOR`.
 
 ## Deliberate asymmetries
 

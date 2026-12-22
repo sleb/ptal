@@ -24,6 +24,8 @@ pub struct Facts {
     pub home: Option<OsString>,
     /// `PTAL_ENTER`: comment-box enter-key override.
     pub ptal_enter: Option<OsString>,
+    /// `USER`: fallback for the TUI author when config `author` is unset.
+    pub user: Option<OsString>,
 }
 
 impl Facts {
@@ -35,6 +37,7 @@ impl Facts {
             xdg_config_home: get("XDG_CONFIG_HOME"),
             home: get("HOME"),
             ptal_enter: get("PTAL_ENTER"),
+            user: get("USER"),
         }
     }
 }
@@ -120,6 +123,8 @@ pub struct Settings {
     pub path: Option<PathBuf>,
     /// Whether the file at `path` existed and was read.
     pub exists: bool,
+    /// The TUI author name and its source; `None` when no author is set.
+    pub author: Sourced<Option<String>>,
     /// The comment-box enter-key preference and its source.
     pub enter: Sourced<EnterSetting>,
 }
@@ -129,8 +134,8 @@ pub struct Settings {
 pub struct Entry {
     /// The dotted config key.
     pub key: &'static str,
-    /// The effective value.
-    pub value: String,
+    /// The effective value; `None` prints as `null`.
+    pub value: Option<String>,
     /// Where the value came from.
     pub source: Source,
 }
@@ -139,11 +144,18 @@ impl Settings {
     /// Every setting in stable display order.
     #[must_use]
     pub fn entries(&self) -> Vec<Entry> {
-        vec![Entry {
-            key: "enter",
-            value: self.enter.value.as_str().to_string(),
-            source: self.enter.source,
-        }]
+        vec![
+            Entry {
+                key: "author",
+                value: self.author.value.clone(),
+                source: self.author.source,
+            },
+            Entry {
+                key: "enter",
+                value: Some(self.enter.value.as_str().to_string()),
+                source: self.enter.source,
+            },
+        ]
     }
 }
 
@@ -178,6 +190,8 @@ impl std::error::Error for ResolveError {}
 /// Validated contents of the config file.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FileConfig {
+    /// `author = "..."`, trimmed; blank counts as unset.
+    pub author: Option<String>,
     /// `enter = "auto" | "save" | "newline"`, if present.
     pub enter: Option<EnterSetting>,
 }
@@ -268,6 +282,7 @@ pub fn resolve(
     facts: &Facts,
     flags: Flags,
 ) -> std::result::Result<Settings, ResolveError> {
+    let author = resolve_author(loaded.file.author, facts);
     let enter = if let Some(value) = flags.enter {
         Sourced {
             value,
@@ -303,13 +318,39 @@ pub fn resolve(
     Ok(Settings {
         path: loaded.path,
         exists: loaded.exists,
+        author,
         enter,
     })
 }
 
+fn resolve_author(file_author: Option<String>, facts: &Facts) -> Sourced<Option<String>> {
+    if let Some(author) = file_author {
+        return Sourced {
+            value: Some(author),
+            source: Source::File,
+        };
+    }
+    if let Some(user) = facts
+        .user
+        .as_deref()
+        .and_then(OsStr::to_str)
+        .map(str::trim)
+        .filter(|user| !user.is_empty())
+    {
+        return Sourced {
+            value: Some(user.to_string()),
+            source: Source::Env,
+        };
+    }
+    Sourced {
+        value: None,
+        source: Source::Default,
+    }
+}
+
 fn validate(path: &Path, table: &toml::Table) -> Result<FileConfig> {
     for key in table.keys() {
-        if key != "enter" {
+        if !matches!(key.as_str(), "author" | "enter") {
             return Err(config_invalid(
                 path,
                 Some(key.clone()),
@@ -317,6 +358,20 @@ fn validate(path: &Path, table: &toml::Table) -> Result<FileConfig> {
             ));
         }
     }
+    let author = match table.get("author") {
+        None => None,
+        Some(toml::Value::String(value)) => {
+            let value = value.trim();
+            (!value.is_empty()).then(|| value.to_string())
+        }
+        Some(_) => {
+            return Err(config_invalid(
+                path,
+                Some("author".to_string()),
+                "expected a string".to_string(),
+            ));
+        }
+    };
     let enter = match table.get("enter") {
         None => None,
         Some(toml::Value::String(value)) => Some(EnterSetting::parse(value).ok_or_else(|| {
@@ -334,7 +389,7 @@ fn validate(path: &Path, table: &toml::Table) -> Result<FileConfig> {
             ));
         }
     };
-    Ok(FileConfig { enter })
+    Ok(FileConfig { author, enter })
 }
 
 /// A non-empty value with non-whitespace content. Every non-UTF-8 OS string
@@ -618,7 +673,10 @@ mod tests {
         LoadedConfig {
             path: Some(PathBuf::from("/x/config.toml")),
             exists: true,
-            file: FileConfig { enter },
+            file: FileConfig {
+                author: None,
+                enter,
+            },
         }
     }
 
@@ -627,6 +685,115 @@ mod tests {
             "PTAL_ENTER" => value.map(OsString::from),
             _ => None,
         })
+    }
+
+    #[test]
+    fn author_resolves_config_then_user_then_none_with_sources() {
+        let no_user = Facts::default();
+        let with_user = facts(&[("USER", " bob ")]);
+
+        let settings = resolve(
+            LoadedConfig {
+                path: None,
+                exists: false,
+                file: FileConfig {
+                    enter: None,
+                    author: Some("Alice".into()),
+                },
+            },
+            &with_user,
+            Flags::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            settings.author,
+            Sourced {
+                value: Some("Alice".into()),
+                source: Source::File,
+            }
+        );
+
+        let settings = resolve(
+            LoadedConfig {
+                path: None,
+                exists: false,
+                file: FileConfig {
+                    enter: None,
+                    author: None,
+                },
+            },
+            &with_user,
+            Flags::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            settings.author,
+            Sourced {
+                value: Some("bob".into()),
+                source: Source::Env,
+            }
+        );
+
+        for blank in [&no_user, &facts(&[("USER", "   ")])] {
+            let settings = resolve(
+                LoadedConfig {
+                    path: None,
+                    exists: false,
+                    file: FileConfig {
+                        enter: None,
+                        author: None,
+                    },
+                },
+                blank,
+                Flags::default(),
+            )
+            .unwrap();
+            assert_eq!(
+                settings.author,
+                Sourced {
+                    value: None,
+                    source: Source::Default,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn config_author_is_trimmed_and_blank_falls_back_to_user() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.toml");
+        fs::write(&path, "author = \"  Alice  \"\n").unwrap();
+        let env = facts(&[("PTAL_CONFIG", path.to_str().unwrap()), ("USER", "bob")]);
+        let loaded = load(&env).unwrap();
+        assert_eq!(loaded.file.author.as_deref(), Some("Alice"));
+        let settings = resolve(loaded, &env, Flags::default()).unwrap();
+        assert_eq!(
+            settings.author,
+            Sourced {
+                value: Some("Alice".into()),
+                source: Source::File,
+            }
+        );
+
+        fs::write(&path, "author = \"   \"\n").unwrap();
+        let env = facts(&[("PTAL_CONFIG", path.to_str().unwrap()), ("USER", "bob")]);
+        let settings = resolve(load(&env).unwrap(), &env, Flags::default()).unwrap();
+        assert_eq!(
+            settings.author,
+            Sourced {
+                value: Some("bob".into()),
+                source: Source::Env,
+            }
+        );
+    }
+
+    #[test]
+    fn a_non_string_author_is_config_invalid_naming_the_key() {
+        let (_tmp, path, facts) = write_config(b"author = 1\n");
+        let err = load(&facts).unwrap_err();
+        let (err_path, key, _reason) = invalid(err);
+        assert_eq!(err_path, path);
+        assert_eq!(key.as_deref(), Some("author"));
     }
 
     #[test]
@@ -775,11 +942,18 @@ mod tests {
         let defaults = resolve(loaded(None), &facts_with_enter(None), Flags::default()).unwrap();
         assert_eq!(
             defaults.entries(),
-            [Entry {
-                key: "enter",
-                value: "auto".into(),
-                source: Source::Default,
-            }]
+            [
+                Entry {
+                    key: "author",
+                    value: None,
+                    source: Source::Default,
+                },
+                Entry {
+                    key: "enter",
+                    value: Some("auto".into()),
+                    source: Source::Default,
+                },
+            ]
         );
 
         let file = resolve(
@@ -790,11 +964,18 @@ mod tests {
         .unwrap();
         assert_eq!(
             file.entries(),
-            [Entry {
-                key: "enter",
-                value: "save".into(),
-                source: Source::File,
-            }]
+            [
+                Entry {
+                    key: "author",
+                    value: None,
+                    source: Source::Default,
+                },
+                Entry {
+                    key: "enter",
+                    value: Some("save".into()),
+                    source: Source::File,
+                },
+            ]
         );
 
         let env = resolve(
@@ -805,11 +986,18 @@ mod tests {
         .unwrap();
         assert_eq!(
             env.entries(),
-            [Entry {
-                key: "enter",
-                value: "newline".into(),
-                source: Source::Env,
-            }]
+            [
+                Entry {
+                    key: "author",
+                    value: None,
+                    source: Source::Default,
+                },
+                Entry {
+                    key: "enter",
+                    value: Some("newline".into()),
+                    source: Source::Env,
+                },
+            ]
         );
 
         let flag = resolve(
@@ -822,11 +1010,18 @@ mod tests {
         .unwrap();
         assert_eq!(
             flag.entries(),
-            [Entry {
-                key: "enter",
-                value: "save".into(),
-                source: Source::Flag,
-            }]
+            [
+                Entry {
+                    key: "author",
+                    value: None,
+                    source: Source::Default,
+                },
+                Entry {
+                    key: "enter",
+                    value: Some("save".into()),
+                    source: Source::Flag,
+                },
+            ]
         );
     }
 }

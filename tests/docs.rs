@@ -120,6 +120,10 @@ fn readme_and_interfaces_describe_the_config_file_and_command() {
         "config file",
         "default",
         "`config_invalid`",
+        "`author`",
+        "`$USER`",
+        "`--as`",
+        "`PTAL_AUTHOR`",
         "`enter`",
         "`--enter`",
         "`PTAL_ENTER`",
@@ -136,6 +140,11 @@ fn readme_and_interfaces_describe_the_config_file_and_command() {
             "README Configuration lacks {needle:?}"
         );
     }
+    let agents = section(&readme, "### For agents", "## Troubleshooting");
+    assert!(
+        agents.contains("ignores `author` in the config file"),
+        "For agents does not say the CLI ignores config author"
+    );
     let interfaces = read("docs/interfaces.md");
     for needle in [
         "### Configuration",
@@ -153,6 +162,9 @@ fn readme_and_interfaces_describe_the_config_file_and_command() {
         "`env`",
         "`file`",
         "`default`",
+        "`author`",
+        "`$USER`",
+        "ignores config `author`",
         "`wait`, `config` or `help`",
     ] {
         assert!(
@@ -165,7 +177,12 @@ fn readme_and_interfaces_describe_the_config_file_and_command() {
         section(&readme, "## Troubleshooting", "## Where data lives").contains("`config_invalid`")
     );
     let config_doc = read("docs/components/config.md");
-    for needle in ["Settings::entries()", "config_invalid", "ResolveError"] {
+    for needle in [
+        "Settings::entries()",
+        "config_invalid",
+        "ResolveError",
+        "`author`",
+    ] {
         assert!(
             config_doc.contains(needle),
             "docs/components/config.md lacks {needle:?}"
@@ -659,6 +676,7 @@ fn readme_troubleshooting_matches_the_binary() {
     for (code, message) in [
         ("not_a_terminal", Failure::NotATerminal.to_string()),
         ("missing_author", Failure::MissingAuthor.to_string()),
+        ("missing_author", Failure::MissingTuiAuthor.to_string()),
         ("locked", Error::Locked.to_string()),
         ("file_changed", Error::FileChanged.to_string()),
     ] {
@@ -675,11 +693,12 @@ fn readme_troubleshooting_matches_the_binary() {
             "src/cli.rs no longer has the code {code}"
         );
     }
-    // The TUI reads `$USER` only; the README must not send its users to
-    // `PTAL_AUTHOR`.
-    assert!(troubleshooting.contains("export USER=<name>"));
+    // The TUI reads config `author` or `$USER`; the README must not send its
+    // users to `PTAL_AUTHOR` for the TUI.
+    assert!(troubleshooting.contains("`author`"));
+    assert!(troubleshooting.contains("`$USER`"));
     assert!(!troubleshooting.contains("export PTAL_AUTHOR"));
-    assert!(cli.contains("std::env::var(\"USER\")"));
+    assert!(read("src/config.rs").contains("user: get(\"USER\")"));
 }
 
 #[test]

@@ -71,6 +71,7 @@ No trait is built for other presentations while there is one.
 - **The front ends split the work.** The CLI is what an agent drives; the TUI is what the human drives. Both reach the same `review` operations, so any rule is enforced once.
 - **One interface map.** [docs/interfaces.md](docs/interfaces.md) pairs each CLI command with its TUI key. Any change to either front end's surface updates it in the same change.
 - **Lines are 1-based and inclusive** everywhere in the model and on the wire.
+- **Author.** The CLI writes only as `--as` or `PTAL_AUTHOR` and ignores config `author`. The TUI writes as config `author`, else `$USER`, resolved by `config` in `cli` and passed to `tui` as a plain string.
 - **Enter keys follow the terminal.** In the comment box, when enhanced keyboard reporting is enabled (kitty protocol, detected before the screen is taken over), `enter` saves and `shift+enter` / `alt+enter` starts a new line; otherwise `enter` starts a new line and `ctrl+s` saves. `ctrl+s` always saves. `--enter auto|save|newline`, `PTAL_ENTER` and config `enter` override detection (flag > env > file > default `auto`); an invalid `PTAL_ENTER` is reported only where that setting is used: the TUI and `ptal config`.
 - **Time is injected** (the clock, and `wait`'s ticker) so core logic is testable deterministically. Ids come from `Review::next_comment_id`, plain state, and nothing is random.
 - **Lints live in `Cargo.toml`'s `[lints]`:** a short curated list of clippy lints that caught real issues, not the `pedantic` group.
