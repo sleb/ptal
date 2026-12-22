@@ -69,6 +69,7 @@ No trait is built for other presentations while there is one.
 - **The front ends split the work.** The CLI is what an agent drives; the TUI is what the human drives. Both reach the same `review` operations, so any rule is enforced once.
 - **One interface map.** [docs/interfaces.md](docs/interfaces.md) pairs each CLI command with its TUI key. Any change to either front end's surface updates it in the same change.
 - **Lines are 1-based and inclusive** everywhere in the model and on the wire.
+- **Enter keys follow the terminal.** In the comment box, when enhanced keyboard reporting is enabled (kitty protocol, detected before the screen is taken over), `enter` saves and `shift+enter` / `alt+enter` starts a new line; otherwise `enter` starts a new line and `ctrl+s` saves. `ctrl+s` always saves. `--enter auto|save|newline` and `PTAL_ENTER` override detection.
 - **Time is injected** (the clock, and `wait`'s ticker) so core logic is testable deterministically. Ids come from `Review::next_comment_id`, plain state, and nothing is random.
 - **Lints live in `Cargo.toml`'s `[lints]`:** a short curated list of clippy lints that caught real issues, not the `pedantic` group.
 - **Forward compatibility.** `schema_version` on every persisted file; newer versions are refused. Older `review.json`s load through serde defaults, and legacy anchors are adopted on the next write. There is no migration step.
@@ -126,3 +127,4 @@ Each item links the issue that holds its detail.
 - Late comments: every comment records the round and turn it was written in, so one written after its side handed off shows as late (#143).
 - Highlight: code blocks by language, non-markdown files, front matter, a toggle key (#134); themes (#49).
 - Distribution: Windows, musl, signing, installers (#136).
+- Config setting for the comment box's enter keys (#47).

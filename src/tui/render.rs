@@ -31,7 +31,9 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Widget};
 
-use super::app::{App, BANNER_ROWS, Marker, Mode, OVERLAY_CHROME_ROWS, Overlay, ScreenRow, Target};
+use super::app::{
+    App, BANNER_ROWS, EnterKeys, Marker, Mode, OVERLAY_CHROME_ROWS, Overlay, ScreenRow, Target,
+};
 use super::draft::Draft;
 use super::wrap;
 use crate::anchor::ChangeKind;
@@ -352,15 +354,36 @@ fn border_room(width: u16) -> usize {
 const INPUT_HINT: &str = "ctrl+s:save enter:newline esc:cancel";
 /// [`INPUT_HINT`] for a box too narrow for it: how to save and cancel.
 const INPUT_HINT_SHORT: &str = "ctrl+s:save esc:cancel";
+/// [`INPUT_HINT`] and its short form, longest first.
+const INPUT_HINTS: [&str; 2] = [INPUT_HINT, INPUT_HINT_SHORT];
+/// [`INPUT_HINTS`] when `enter` saves and modified enter starts a new line.
+const INPUT_HINTS_SAVE: [&str; 3] = [
+    "enter:save shift+enter/alt+enter:newline ctrl+s:save esc:cancel",
+    "enter:save shift+enter/alt+enter:newline esc:cancel",
+    "enter:save esc:cancel",
+];
 /// [`INPUT_HINT`] in a hand-off box, and its short form.
 const HAND_OFF_HINTS: [&str; 2] = [
     "ctrl+s:hand off enter:newline esc:cancel",
     "ctrl+s:hand off esc:cancel",
 ];
+/// [`HAND_OFF_HINTS`] when `enter` saves and modified enter starts a new line.
+const HAND_OFF_HINTS_SAVE: [&str; 3] = [
+    "enter:hand off shift+enter/alt+enter:newline ctrl+s:hand off esc:cancel",
+    "enter:hand off shift+enter/alt+enter:newline esc:cancel",
+    "enter:hand off esc:cancel",
+];
 /// [`INPUT_HINT`] in a close box, and its short form.
 const CLOSE_HINTS: [&str; 2] = [
     "tab:verdict ctrl+s:close esc:cancel",
     "tab:verdict ctrl+s:close",
+];
+/// [`CLOSE_HINTS`] when `enter` saves and modified enter starts a new line.
+const CLOSE_HINTS_SAVE: [&str; 4] = [
+    "tab:verdict enter:close shift+enter/alt+enter:newline ctrl+s:close esc:cancel",
+    "tab:verdict enter:close shift+enter/alt+enter:newline esc:cancel",
+    "tab:verdict enter:close esc:cancel",
+    "tab:verdict enter:close",
 ];
 /// The bottom border while an `esc` waits to discard a draft.
 const DISCARD_HINT: &str = "esc:discard the draft  any other key:keep it";
@@ -374,8 +397,8 @@ const DISCARD_HINT_TINY: &str = "esc:discard?";
 /// save's error) wins, red and bold, unless [`one_line`] leaves it empty;
 /// then the discard prompt while `discard_asked`; then, for a close asking
 /// to confirm, how many open threads stay open; else the key hint for
-/// `target`. Hints pick the longest form that
-/// fits inside the corners, falling back to the shortest. The error is put on
+/// `target` and [`App::enter_keys`]. Hints pick the longest form that fits
+/// inside the corners, falling back to the shortest. The error is put on
 /// one row by [`one_line`]. Whatever is chosen is [`wrap::cut`] to fit
 /// between the corners, so text that does not fit ends in `…`.
 fn box_border(
@@ -411,11 +434,17 @@ fn box_border(
         let style = Style::new().add_modifier(Modifier::BOLD);
         return (Cow::Owned(wrap::cut(&ask, room).into_owned()), style);
     }
-    let hints: &[&str] = match target {
-        _ if discard_asked => &[DISCARD_HINT, DISCARD_HINT_SHORT, DISCARD_HINT_TINY],
-        Target::NewThread | Target::Reply(_) => &[INPUT_HINT, INPUT_HINT_SHORT],
-        Target::HandOff => &HAND_OFF_HINTS,
-        Target::Close { .. } => &CLOSE_HINTS,
+    let hints: &[&str] = if discard_asked {
+        &[DISCARD_HINT, DISCARD_HINT_SHORT, DISCARD_HINT_TINY]
+    } else {
+        match (app.enter_keys(), target) {
+            (EnterKeys::Save, Target::NewThread | Target::Reply(_)) => &INPUT_HINTS_SAVE,
+            (EnterKeys::Save, Target::HandOff) => &HAND_OFF_HINTS_SAVE,
+            (EnterKeys::Save, Target::Close { .. }) => &CLOSE_HINTS_SAVE,
+            (EnterKeys::Newline, Target::NewThread | Target::Reply(_)) => &INPUT_HINTS,
+            (EnterKeys::Newline, Target::HandOff) => &HAND_OFF_HINTS,
+            (EnterKeys::Newline, Target::Close { .. }) => &CLOSE_HINTS,
+        }
     };
     let hint = hints
         .iter()
@@ -1264,6 +1293,55 @@ plan.md  L1/12  1 outdated  2 changes  enter:thread/comment ]/[:jump q:quit v:s�
         assert_eq!(
             rows[2],
             format!("└ctrl+s:save esc:cancel{}┘", "─".repeat(6))
+        );
+    }
+
+    #[test]
+    fn enhanced_box_borders_show_enter_saving_and_modified_enter_newlines() {
+        let app = box_with("hi", (W, 8)).with_enter_keys(EnterKeys::Save);
+        let rows = box_rows(&draw(&app, W, 8), 3);
+        assert!(
+            rows[2]
+                .starts_with("└enter:save shift+enter/alt+enter:newline ctrl+s:save esc:cancel─"),
+            "{}",
+            rows[2]
+        );
+
+        let mut hand_off = app_with(numbered(3), &[], 8).with_enter_keys(EnterKeys::Save);
+        send(&mut hand_off, [shift('H')]);
+        let rows = box_rows(&draw(&hand_off, W, 8), 3);
+        assert!(
+            rows[2].starts_with(
+                "└enter:hand off shift+enter/alt+enter:newline ctrl+s:hand off esc:cancel─"
+            ),
+            "{}",
+            rows[2]
+        );
+
+        let mut close = app_with(numbered(3), &[], 8).with_enter_keys(EnterKeys::Save);
+        send(&mut close, [shift('C')]);
+        let rows = box_rows(&draw(&close, W, 8), 3);
+        assert!(
+            rows[2].starts_with(
+                "└tab:verdict enter:close shift+enter/alt+enter:newline ctrl+s:close esc:cancel─"
+            ),
+            "{}",
+            rows[2]
+        );
+    }
+
+    #[test]
+    fn enhanced_narrow_boxes_keep_a_short_hint() {
+        let app = box_with("hi", (30, 8)).with_enter_keys(EnterKeys::Save);
+        let rows = box_rows(&draw(&app, 30, 8), 3);
+        assert_eq!(rows[2], format!("└enter:save esc:cancel{}┘", "─".repeat(7)));
+
+        let mut close = narrow(&["one", "two"], &[], (30, 8)).with_enter_keys(EnterKeys::Save);
+        send(&mut close, [shift('C')]);
+        let rows = box_rows(&draw(&close, 30, 8), 3);
+        assert_eq!(
+            rows[2],
+            format!("└tab:verdict enter:close{}┘", "─".repeat(5))
         );
     }
 
@@ -2305,7 +2383,8 @@ plan.md  L1/5  enter:thread/c…"
 
         send(&mut app, [ch('G')]);
         let end = screen(&draw(&app, 80, 10));
-        assert!(end.contains("close the panel"), "{end}");
+        assert!(end.contains("Comment box"), "{end}");
+        assert!(end.contains("press twice to discard"), "{end}");
         assert!(end.lines().nth(8).is_some_and(|r| !r.is_empty()), "{end}");
 
         send(&mut app, [ch('g')]);
@@ -2343,6 +2422,24 @@ plan.md  L1/5  enter:thread/c…"
                     .lines()
                     .all(|r| wrap::width(r) <= usize::from(width))
             );
+        }
+    }
+
+    #[test]
+    fn help_lists_the_comment_box_enter_keys() {
+        let mut app = app_with(numbered(12), &[], 24);
+        send(&mut app, [ch('?'), ch('G')]);
+
+        let screen = screen(&draw(&app, 80, 24));
+        let flat = screen.split_whitespace().collect::<Vec<_>>().join(" ");
+        for needle in [
+            "Comment box",
+            "enter",
+            "shift+enter/alt+enter",
+            "ctrl+s",
+            "where the terminal reports modified enter",
+        ] {
+            assert!(flat.contains(needle), "{needle}:\n{screen}");
         }
     }
 

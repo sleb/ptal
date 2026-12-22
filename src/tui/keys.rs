@@ -1,12 +1,13 @@
 //! The key listing behind the help overlay: one table of every key bound in
-//! Normal mode and the thread panel, and the rows that lay it out.
+//! Normal mode and the thread panel, plus the comment box's save, newline
+//! and cancel keys, and the rows that lay it out.
 //!
 //! The key handlers in [`super::app`] are the behavior; [`HELP`] is the
 //! documentation of it. A probe test in `tui::app` presses every candidate
-//! key in each mode and fails when a key does something that is not listed,
-//! or a listed key does nothing, so the two cannot drift apart.
-//! `tests/docs.rs` ties the listing to README's keys and `docs/interfaces.md`
-//! the same way.
+//! key in Normal mode and the panel and fails when a key does something that
+//! is not listed, or a listed key does nothing, so the two cannot drift
+//! apart. `tests/docs.rs` ties the listing to README's keys and
+//! `docs/interfaces.md` the same way.
 
 use super::wrap;
 
@@ -27,7 +28,7 @@ pub struct Section {
     pub entries: &'static [Entry],
 }
 
-/// Every key bound in Normal mode and the thread panel.
+/// The keys listed by the help overlay.
 pub const HELP: &[Section] = &[
     Section {
         title: "Normal",
@@ -132,6 +133,27 @@ pub const HELP: &[Section] = &[
             Entry {
                 keys: "esc, q, ctrl+c",
                 what: "close the panel",
+            },
+        ],
+    },
+    Section {
+        title: "Comment box",
+        entries: &[
+            Entry {
+                keys: "enter",
+                what: "save, or start a new line where the terminal cannot report modified enter",
+            },
+            Entry {
+                keys: "shift+enter/alt+enter",
+                what: "start a new line where the terminal reports modified enter",
+            },
+            Entry {
+                keys: "ctrl+s",
+                what: "save (always)",
+            },
+            Entry {
+                keys: "esc, ctrl+c",
+                what: "cancel; with text in the box, press twice to discard",
             },
         ],
     },

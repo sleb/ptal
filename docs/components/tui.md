@@ -26,9 +26,9 @@ The types, fields and variants are in rustdoc (`cargo doc --open`, start at `pta
   - A table too wide shares the width fairly and wraps cells in their columns.
   - Every row is equally wide, so a table is shown laid out or raw as a whole.
 - `tui::keys`: the help listing.
-  - `HELP` is a `const` table of every key bound in Normal mode and the thread panel; `rows(width)` lays it out.
-  - The handlers are the behavior and `HELP` the documentation.
-  - A probe test in `tui::app` presses every candidate key and fails on an unlisted key or a dead listed one. `tests/docs.rs` ties the listing to README and the interface map.
+  - `HELP` is a `const` table of every key bound in Normal mode and the thread panel, plus the comment box's save, newline and cancel keys; `rows(width)` lays it out.
+  - The handlers are the behavior and `HELP` the documentation. The comment box section describes both enter modes statically; the box's border hints show the active one.
+  - A probe test in `tui::app` presses every candidate key in Normal mode and the panel and fails on an unlisted key or a dead listed one. `tests/docs.rs` ties the listing to README and the interface map.
 - `tui::search`: `find` and `emphasize`, pure.
   - Matching is smart-case and folds one `char` at a time, so ranges are valid byte ranges.
   - The `/` prompt re-searches from where it was opened, never from the live cursor. `esc` restores that place and `enter` keeps the position and sets the active search.
@@ -105,7 +105,7 @@ Unit-test fixtures (key events, apps, views, threads, comments, review statuses)
 - Screen rows, the clamp and key effects are identical with highlighting on and off. The help probe ties `tui::keys::HELP` to the key handlers.
 - `tui::render`: `TestBackend` snapshots (inline expected strings) cover Normal, Visual, Panel and Input rendering, and gutter glyphs and styles.
 - The snapshots include the selection highlight on wrapped and table rows before and after a resize, and the comment box wrapping, growing and scrolling its draft.
-- The banner and the review overlay are covered in `tui::render` and `tui::app`. The footer hints are pinned by the `tui::render` snapshots.
+- The banner and the review overlay are covered in `tui::render` and `tui::app`. The footer hints and the comment box's bottom-border hints in both enter modes are pinned by the `tui::render` snapshots.
 - `tui::draft`: examples of its rows and cursor cell by width, of cluster and row moves and of paste normalization (tabs as 4-cell clusters).
 - A `tui::draft` property over a fixed multi-line draft (one line tab-indented) checks that every cluster boundary is reachable by `↓` then `→` and editable there.
 - `tui::wrap`: examples plus a property test over a fixed corpus (ASCII, CJK, emoji, tabs, long words) and widths 1..=12. Rows join back to the line and each fits the width.
