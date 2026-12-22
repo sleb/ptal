@@ -4,15 +4,16 @@
 
 ## Structure
 - The whole flow is `run(args, &Env, out, err) -> u8`.
-- The process facts are injected via `Env`: store, clock, ticker, `PTAL_AUTHOR` and TTY flags. Every path is therefore testable in-process, and `main` only fills `Env` from the real process.
+- The process facts are injected via `Env`: store, clock, ticker, `PTAL_AUTHOR`, `PTAL_ENTER` and TTY flags. Every path is therefore testable in-process, and `main` only fills `Env` from the real process.
 - The ticker comes from `Env.ticker`, the `T` of `Env<C, T>` (`SystemTicker` in `main`), so in-process tests never sleep.
 - `run` splits into `run_command` and `launch_tui`.
-- `launch_tui` refuses everything it can before the terminal is touched: no TTY on stdin and stdout (`not_a_terminal`), blank `$USER` (`missing_author`), unreadable file.
+- `launch_tui` refuses everything it can before the terminal is touched: no TTY on stdin and stdout (`not_a_terminal`), blank `$USER` (`missing_author`), an unknown `PTAL_ENTER` (`usage`), unreadable file.
 - The TUI's author is `$USER` (via `Env.user`), never `PTAL_AUTHOR`.
+- The comment-box enter preference is `--enter` (bare `ptal <FILE>` only), else `PTAL_ENTER`, else auto-detect; `launch_tui` resolves it to `EnterKeys` and passes them to `tui::open`.
 
 ## Commands
 - `comments`, `add`, `resolve`, `reply`, `reopen`, `handoff`, `wait`, `skill`.
-- Bare `ptal <file>` launches the TUI (`args_conflicts_with_subcommands`). A file named like a subcommand is written `./name`.
+- Bare `ptal <file>` launches the TUI (`args_conflicts_with_subcommands`); `--enter auto|save|newline` overrides its comment-box enter key. A file named like a subcommand is written `./name`.
 - `--lines` is `N` or `A-B`. Syntax errors are `usage`; range validity against the file is the core's `InvalidRange`.
 - There is no CLI close; only the human closes, in the TUI.
 

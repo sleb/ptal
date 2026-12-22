@@ -40,6 +40,7 @@ use ratatui::crossterm::event::{
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+    supports_keyboard_enhancement,
 };
 
 use crate::error::{Error, Result};
@@ -48,6 +49,53 @@ use crate::review::{Clock, POLL_INTERVAL, ReviewStatus, Reviews, Stamp, ThreadWr
 
 use app::{App, Effect, Event, update};
 use render::render;
+
+/// The requested comment-box enter-key preference, before terminal detection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnterPreference {
+    /// Use enhanced keys when the terminal supports them; legacy keys otherwise.
+    Auto,
+    /// Always use enhanced keys: `enter` saves, modified enter starts a new line.
+    Save,
+    /// Always use legacy keys: `enter` starts a new line, `ctrl+s` saves.
+    Newline,
+}
+
+impl EnterPreference {
+    /// Parse one of `auto`, `save` or `newline`, trimming outer whitespace.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "auto" => Some(Self::Auto),
+            "save" => Some(Self::Save),
+            "newline" => Some(Self::Newline),
+            _ => None,
+        }
+    }
+
+    /// Resolve to the effective [`EnterKeys`], asking `supports_enhanced`
+    /// only for [`EnterPreference::Auto`].
+    pub fn resolve(self, supports_enhanced: impl FnOnce() -> bool) -> EnterKeys {
+        match self {
+            Self::Auto => {
+                if supports_enhanced() {
+                    EnterKeys::Save
+                } else {
+                    EnterKeys::Newline
+                }
+            }
+            Self::Save => EnterKeys::Save,
+            Self::Newline => EnterKeys::Newline,
+        }
+    }
+}
+
+/// Resolve `preference` against the terminal, querying its keyboard
+/// enhancement support only for [`EnterPreference::Auto`]. A query error or
+/// timeout counts as unsupported.
+#[must_use]
+pub fn resolve_enter_keys(preference: EnterPreference) -> EnterKeys {
+    preference.resolve(|| supports_keyboard_enhancement().unwrap_or(false))
+}
 
 /// Read `file`, all its threads (resolved ones included), the review's
 /// state and what changed since the human's last look, as one [`View`].
@@ -64,12 +112,21 @@ pub fn load<C: Clock>(reviews: &Reviews<C>, file: &Path) -> Result<View> {
 
 /// A fresh [`App`] over `view` of `file` on a terminal of `size` (cols,
 /// rows), its markdown structure highlighted when `file` is markdown
-/// ([`highlight::is_markdown`]) and `color` is wanted.
+/// ([`highlight::is_markdown`]) and `color` is wanted, with the comment box's
+/// enter key behaving as `enter_keys` says.
 #[must_use]
-pub fn open(view: View, file: &Path, author: &str, size: (u16, u16), color: bool) -> App {
+pub fn open(
+    view: View,
+    file: &Path,
+    author: &str,
+    size: (u16, u16),
+    color: bool,
+    enter_keys: EnterKeys,
+) -> App {
     App::open(view, author, size)
         .labeled(file.display().to_string())
         .highlighted(color && highlight::is_markdown(file))
+        .with_enter_keys(enter_keys)
 }
 
 /// Terminal (columns, rows), for sizing [`open`] before the
@@ -438,7 +495,14 @@ mod tests {
             lines: vec!["# Title".into()],
             ..View::default()
         };
-        let app = open(view, Path::new(path), "scott", (40, 5), color);
+        let app = open(
+            view,
+            Path::new(path),
+            "scott",
+            (40, 5),
+            color,
+            EnterKeys::Newline,
+        );
         let row = &app.screen_rows()[0].text;
         row.spans.iter().all(|span| {
             row.style
@@ -446,6 +510,51 @@ mod tests {
                 .add_modifier
                 .contains(Modifier::BOLD)
         })
+    }
+
+    #[test]
+    fn enter_preference_parses_auto_save_and_newline_only() {
+        assert_eq!(EnterPreference::parse("auto"), Some(EnterPreference::Auto));
+        assert_eq!(EnterPreference::parse("save"), Some(EnterPreference::Save));
+        assert_eq!(
+            EnterPreference::parse("newline"),
+            Some(EnterPreference::Newline)
+        );
+        for bad in ["", " ", "SAVE", "legacy", "enter"] {
+            assert_eq!(EnterPreference::parse(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn enter_preference_auto_queries_once_and_overrides_skip_the_query() {
+        let calls = Cell::new(0);
+        let detect = |answer| {
+            calls.set(calls.get() + 1);
+            answer
+        };
+        assert_eq!(
+            EnterPreference::Auto.resolve(|| detect(true)),
+            EnterKeys::Save
+        );
+        assert_eq!(calls.get(), 1);
+        assert_eq!(
+            EnterPreference::Auto.resolve(|| detect(false)),
+            EnterKeys::Newline
+        );
+        assert_eq!(calls.get(), 2);
+
+        for (preference, expected) in [
+            (EnterPreference::Save, EnterKeys::Save),
+            (EnterPreference::Newline, EnterKeys::Newline),
+        ] {
+            let before = calls.get();
+            let resolved = preference.resolve(|| {
+                calls.set(calls.get() + 1);
+                true
+            });
+            assert_eq!(resolved, expected);
+            assert_eq!(calls.get(), before, "{preference:?} did not query");
+        }
     }
 
     #[test]

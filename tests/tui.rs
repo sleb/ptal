@@ -11,7 +11,7 @@ use ptal::review::{Reviews, SystemClock};
 use ptal::store::Store;
 use ptal::tui::app::{App, Back, Event, Mode, Target};
 use ptal::tui::render::render;
-use ptal::tui::{Watch, load, open, refresh, step};
+use ptal::tui::{EnterKeys, Watch, load, open, refresh, step};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
@@ -67,8 +67,12 @@ impl Sandbox {
     }
 
     fn open_with(&self, color: bool) -> App {
+        self.open_with_enter(color, EnterKeys::Newline)
+    }
+
+    fn open_with_enter(&self, color: bool, enter: EnterKeys) -> App {
         let view = load(&self.reviews, &self.file).unwrap();
-        open(view, &self.file, "scott", (COLS, ROWS), color)
+        open(view, &self.file, "scott", (COLS, ROWS), color, enter)
     }
 
     /// Feed `keys` through `step`; `Break` stops the script early.
@@ -85,6 +89,12 @@ fn key(name: &str) -> KeyEvent {
     if let Some(c) = name.strip_prefix("ctrl+") {
         let c = c.chars().next().unwrap();
         return KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+    }
+    if name == "shift+enter" {
+        return KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT);
+    }
+    if name == "alt+enter" {
+        return KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT);
     }
     let code = match name {
         "enter" => KeyCode::Enter,
@@ -1524,4 +1534,23 @@ fn a_refresh_that_keeps_failing_says_so_once() {
 
     fs::write(review_json(&sb), saved).unwrap();
     assert!(refresh(&mut app, &sb.reviews, &sb.file, &mut watch));
+}
+
+#[test]
+fn enhanced_enter_saves_a_comment_and_modified_enter_inserts_a_newline() {
+    let sb = sandbox(PLAN);
+    let mut app = sb.open_with_enter(true, EnterKeys::Save);
+
+    let flow = sb.press(&mut app, &["j", "j", "enter"]);
+    assert_eq!(flow, ControlFlow::Continue(()));
+    let _ = sb.press_typing(&mut app, &[], "first", &["shift+enter"]);
+    let _ = sb.press_typing(&mut app, &[], "second", &["alt+enter"]);
+    let flow = sb.press_typing(&mut app, &[], "third", &["enter", "q"]);
+
+    assert_eq!(flow, ControlFlow::Break(()));
+    let threads = sb.reviews.view(&sb.file, false).unwrap().threads;
+    assert_eq!(threads.len(), 1);
+    let thread = &threads[0].thread;
+    assert_eq!((thread.anchor.start_line, thread.anchor.end_line), (3, 3));
+    assert_eq!(thread.comments[0].body, "first\nsecond\nthird");
 }

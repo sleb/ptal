@@ -19,7 +19,7 @@ use crate::review::{
     Ticker, View, Waited, Woke,
 };
 use crate::store::Store;
-use crate::tui;
+use crate::tui::{self, EnterPreference};
 
 /// The caller can fix the invocation: usage, author, unknown id, bad range.
 const EXIT_CALLER: u8 = 2;
@@ -93,6 +93,8 @@ pub struct Env<C: Clock, T: Ticker> {
     pub author_env: Option<String>,
     /// Value of `USER`, if set: who the TUI writes comments as.
     pub user: Option<String>,
+    /// Value of `PTAL_ENTER`, if set: the comment-box enter-key preference.
+    pub enter_env: Option<String>,
     /// Whether stdin is a terminal (the TUI reads keys from it).
     pub stdin_is_tty: bool,
     /// Whether stdout is a terminal (selects readable output).
@@ -310,7 +312,8 @@ Exit codes:
      corrupt, no_data_dir, not_a_terminal, terminal
 
 Environment: PTAL_AUTHOR is the default --as name. Reviews are kept under
-PTAL_DATA_DIR, else $XDG_DATA_HOME/ptal, else ~/.local/share/ptal.";
+PTAL_DATA_DIR, else $XDG_DATA_HOME/ptal, else ~/.local/share/ptal.
+PTAL_ENTER sets the comment-box enter key: auto, save or newline.";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -326,6 +329,10 @@ struct Cli {
     /// Always print JSON, even on a terminal.
     #[arg(long, global = true)]
     json: bool,
+
+    /// How enter behaves in the comment box: auto, save or newline.
+    #[arg(long, value_enum, value_name = "MODE")]
+    enter: Option<EnterArg>,
 
     /// Open FILE in the interactive view (a file named like a subcommand
     /// needs a path: `./comments`).
@@ -462,6 +469,24 @@ impl From<SideArg> for Side {
     }
 }
 
+/// `--enter`: the comment-box enter-key preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum EnterArg {
+    Auto,
+    Save,
+    Newline,
+}
+
+impl From<EnterArg> for EnterPreference {
+    fn from(enter: EnterArg) -> Self {
+        match enter {
+            EnterArg::Auto => Self::Auto,
+            EnterArg::Save => Self::Save,
+            EnterArg::Newline => Self::Newline,
+        }
+    }
+}
+
 /// Parse `A-B` or a bare `N` (sugar for `N-N`). Range validity against the
 /// file is the core's call.
 fn parse_lines(spec: &str) -> Result<(u32, u32), String> {
@@ -496,6 +521,25 @@ pub fn resolve_author(flag: Option<&str>, env: Option<&str>) -> Result<String, F
         .find(|a| !a.is_empty())
         .map(String::from)
         .ok_or(Failure::MissingAuthor)
+}
+
+/// The comment-box enter-key preference: `--enter`, else `PTAL_ENTER`, else
+/// auto-detect. Blank env counts as unset; an unknown value is `usage`.
+fn resolve_enter_preference(
+    flag: Option<EnterArg>,
+    env: Option<&str>,
+) -> Result<EnterPreference, Failure> {
+    if let Some(flag) = flag {
+        return Ok(flag.into());
+    }
+    let Some(value) = env.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(EnterPreference::Auto);
+    };
+    EnterPreference::parse(value).ok_or_else(|| {
+        Failure::Usage(format!(
+            "invalid PTAL_ENTER {value:?}: expected auto, save or newline"
+        ))
+    })
 }
 
 /// What a successful command has to say.
@@ -692,7 +736,7 @@ pub fn run<C: Clock, T: Ticker>(
     let json = cli.json;
     let result = match (cli.command, cli.file) {
         (Some(command), _) => run_command(&command, env, out, json),
-        (None, Some(file)) => launch_tui(&file, env),
+        (None, Some(file)) => launch_tui(&file, cli.enter, env),
         (None, None) => Err(Failure::Usage(
             "a FILE or a COMMAND is required; see --help".to_string(),
         )),
@@ -776,7 +820,11 @@ fn run_command<C: Clock, T: Ticker>(
 
 /// Open the interactive view. Everything that can be refused is refused
 /// here, before the terminal is touched.
-fn launch_tui<C: Clock, T: Ticker>(file: &Path, env: &Env<C, T>) -> Result<(), Failure> {
+fn launch_tui<C: Clock, T: Ticker>(
+    file: &Path,
+    enter: Option<EnterArg>,
+    env: &Env<C, T>,
+) -> Result<(), Failure> {
     if !(env.stdin_is_tty && env.stdout_is_tty) {
         return Err(Failure::NotATerminal);
     }
@@ -790,9 +838,11 @@ fn launch_tui<C: Clock, T: Ticker>(file: &Path, env: &Env<C, T>) -> Result<(), F
         .reviews
         .as_ref()
         .ok_or(Failure::Core(Error::NoDataDir))?;
+    let preference = resolve_enter_preference(enter, env.enter_env.as_deref())?;
     let view = tui::load(reviews, file)?;
     let size = tui::terminal_size().map_err(Failure::Terminal)?;
-    let app = tui::open(view, file, author, size, env.color);
+    let enter_keys = tui::resolve_enter_keys(preference);
+    let app = tui::open(view, file, author, size, env.color, enter_keys);
     tui::run(app, reviews, file, author).map_err(Failure::Terminal)
 }
 
@@ -907,6 +957,7 @@ pub fn main() -> ExitCode {
             .map(|store| Reviews::with_clock(store, SystemClock)),
         author_env: std::env::var("PTAL_AUTHOR").ok(),
         user: std::env::var("USER").ok(),
+        enter_env: std::env::var("PTAL_ENTER").ok(),
         stdin_is_tty: io::stdin().is_terminal(),
         stdout_is_tty,
         stderr_is_tty,
@@ -1128,6 +1179,7 @@ mod tests {
                 reviews: Some(Reviews::with_clock(Store::new(&self.data), clock)),
                 author_env: author.map(String::from),
                 user: Some("scott".into()),
+                enter_env: None,
                 stdin_is_tty: tty,
                 stdout_is_tty: tty,
                 stderr_is_tty: tty,
@@ -1386,6 +1438,77 @@ mod tests {
             resolve_author(Some("  "), Some("")),
             Err(Failure::MissingAuthor)
         ));
+    }
+
+    #[test]
+    fn enter_preference_is_flag_then_env_then_auto() {
+        use EnterPreference::{Auto, Newline, Save};
+
+        assert_eq!(
+            resolve_enter_preference(Some(EnterArg::Newline), Some("bogus")).unwrap(),
+            Newline,
+            "the flag wins even over an invalid env"
+        );
+        assert_eq!(
+            resolve_enter_preference(Some(EnterArg::Save), Some("newline")).unwrap(),
+            Save
+        );
+        assert_eq!(
+            resolve_enter_preference(None, Some(" save ")).unwrap(),
+            Save
+        );
+        assert_eq!(
+            resolve_enter_preference(None, Some("newline")).unwrap(),
+            Newline
+        );
+        assert_eq!(resolve_enter_preference(None, Some("auto")).unwrap(), Auto);
+        for blank in [None, Some(""), Some("  ")] {
+            assert_eq!(
+                resolve_enter_preference(None, blank).unwrap(),
+                Auto,
+                "{blank:?}"
+            );
+        }
+        let error = resolve_enter_preference(None, Some("bogus")).unwrap_err();
+        assert!(matches!(error, Failure::Usage(_)), "{error:?}");
+        let message = error.to_string();
+        for needle in ["PTAL_ENTER", "bogus", "auto", "save", "newline"] {
+            assert!(message.contains(needle), "{needle}: {message}");
+        }
+    }
+
+    #[test]
+    fn enter_flag_accepts_its_values_and_rejects_bad_ones() {
+        let fx = fixture("one\n");
+
+        for (args, code, error) in [
+            (&["--enter", "nope", "FILE"][..], 2, "usage"),
+            (&["--enter", "save", "comments", "FILE"][..], 2, "usage"),
+            (&["--enter", "save", "FILE"][..], 1, "not_a_terminal"),
+            (&["--enter", "newline", "FILE"][..], 1, "not_a_terminal"),
+        ] {
+            let out = fx.run(args);
+            assert_eq!(out.code, code, "{args:?}: {}", out.stderr);
+            assert_eq!(out.stdout, "", "{args:?}");
+            assert_eq!(out.error_code(), error, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn the_tui_rejects_an_invalid_ptal_enter_before_touching_the_terminal() {
+        let fx = fixture("one\n");
+        let env = Env {
+            enter_env: Some("bogus".into()),
+            stderr_is_tty: false,
+            ..fx.env(None, true)
+        };
+
+        let out = fx.run_with(&["FILE"], &env);
+
+        assert_eq!(out.code, 2);
+        assert_eq!(out.stdout, "");
+        assert_eq!(out.error_code(), "usage");
+        assert!(out.stderr.contains("PTAL_ENTER"), "{}", out.stderr);
     }
 
     #[test]
@@ -2102,7 +2225,12 @@ c2  open  outdated  lines 3-4
         let help = fx.run(&["--help"]).stdout;
 
         let paragraph = paragraph_with(&help, &["PTAL_DATA_DIR"]);
-        for needle in ["PTAL_AUTHOR", "XDG_DATA_HOME", "~/.local/share/ptal"] {
+        for needle in [
+            "PTAL_AUTHOR",
+            "PTAL_ENTER",
+            "XDG_DATA_HOME",
+            "~/.local/share/ptal",
+        ] {
             assert!(paragraph.contains(needle), "{needle}: {paragraph}");
         }
     }
