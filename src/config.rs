@@ -323,7 +323,7 @@ fn validate(path: &Path, table: &toml::Table) -> Result<FileConfig> {
             config_invalid(
                 path,
                 Some("enter".to_string()),
-                format!("expected auto, save or newline, got {value:?}"),
+                format!("expected exactly auto, save or newline, got {value:?}"),
             )
         })?),
         Some(_) => {
@@ -337,8 +337,13 @@ fn validate(path: &Path, table: &toml::Table) -> Result<FileConfig> {
     Ok(FileConfig { enter })
 }
 
+/// A non-empty value with non-whitespace content. Every non-UTF-8 OS string
+/// contains bytes outside UTF-8 whitespace, so it is never blank.
 fn non_blank(value: Option<&OsStr>) -> Option<&OsStr> {
-    value.filter(|v| !v.is_empty() && !v.to_str().is_some_and(|s| s.trim().is_empty()))
+    value.filter(|v| match v.to_str() {
+        Some(text) => !text.trim().is_empty(),
+        None => !v.is_empty(),
+    })
 }
 
 fn config_invalid(path: &Path, key: Option<String>, reason: String) -> Error {
@@ -421,6 +426,17 @@ mod tests {
         assert_eq!(loaded_file.path, Some(path));
         assert!(loaded_file.exists);
         assert_eq!(loaded_file.file.enter, Some(EnterSetting::Save));
+
+        let spaced_path = OsString::from_vec(vec![b' ', 0xff]);
+        let spaced_facts = Facts {
+            ptal_config: Some(spaced_path.clone()),
+            ..Facts::default()
+        };
+        assert_eq!(
+            config_path(&spaced_facts),
+            Some(PathBuf::from(spaced_path)),
+            "a non-UTF-8 value has non-whitespace bytes and is not blank"
+        );
 
         let enter_facts = Facts {
             ptal_enter: Some(OsString::from_vec(vec![b's', 0xff])),
@@ -516,9 +532,10 @@ mod tests {
     fn file_enter_is_strict_while_env_enter_is_trimmed() {
         let (_tmp, path, facts) = write_config(b"enter = \"save \"\n");
         let err = load(&facts).unwrap_err();
-        let (err_path, key, _reason) = invalid(err);
+        let (err_path, key, reason) = invalid(err);
         assert_eq!(err_path, path);
         assert_eq!(key.as_deref(), Some("enter"));
+        assert!(reason.contains("exactly"), "{reason}");
 
         let settings = resolve(
             loaded(None),
