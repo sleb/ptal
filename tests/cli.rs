@@ -396,7 +396,7 @@ fn a_malformed_config_fails_before_the_command_or_tui_does_its_work() {
     fs::write(&sb.config, "enter = [\n").unwrap();
     let config = sb.config.to_str().unwrap();
 
-    for args in [&["comments", "FILE"][..], &["FILE"]] {
+    for args in [&["comments", "FILE"][..], &["FILE"], &["config"]] {
         let out = sb.run(args);
         assert_failure(&out, 1, "config_invalid");
         assert!(stderr(&out).contains(config), "{}", stderr(&out));
@@ -408,7 +408,7 @@ fn an_unknown_config_key_names_the_file_and_key() {
     let sb = sandbox("one\n");
     fs::write(&sb.config, "bogus = 1\n").unwrap();
 
-    for args in [&["comments", "FILE"][..], &["FILE"]] {
+    for args in [&["comments", "FILE"][..], &["FILE"], &["config"]] {
         let out = sb.run(args);
         assert_failure(&out, 1, "config_invalid");
         let err = stderr(&out);
@@ -476,6 +476,19 @@ fn an_invalid_ptal_enter_is_usage_before_the_terminal_check() {
     let sb = sandbox("one\n");
     let out = sb
         .command(&[sb.file.to_str().unwrap()])
+        .env("PTAL_ENTER", "bogus")
+        .output()
+        .unwrap();
+
+    assert_failure(&out, 2, "usage");
+    assert!(stderr(&out).contains("PTAL_ENTER"), "{}", stderr(&out));
+}
+
+#[test]
+fn an_invalid_ptal_enter_is_usage_for_ptal_config_too() {
+    let sb = sandbox("one\n");
+    let out = sb
+        .command(&["config"])
         .env("PTAL_ENTER", "bogus")
         .output()
         .unwrap();

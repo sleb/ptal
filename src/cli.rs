@@ -1241,6 +1241,15 @@ mod tests {
             "cannot write to stdout: boom"
         );
         assert_eq!(core.to_string(), "thread c9 not found");
+        let config = Failure::Core(Error::ConfigInvalid {
+            path: PathBuf::from("/x/config.toml"),
+            key: Some("bogus".into()),
+            reason: "unknown key".into(),
+        });
+        assert_eq!(
+            config.to_string(),
+            "invalid config /x/config.toml: bogus: unknown key"
+        );
         assert!(std::error::Error::source(&Failure::Terminal(io_err())).is_some());
     }
 
