@@ -24,7 +24,7 @@ This document is the end-to-end view: the layering, how comments follow edits, t
 
 - Dependencies point downward only. `model` depends on nothing in the crate.
 - `tui` and `cli` never use `store` directly. They use `anchor` only for read-only mapping (the TUI keeps its cursor in place across a re-read) and never to change data.
-- `cli` loads and validates the config file through `config`, then resolves effective settings with their sources once; a broken config is refused before store, terminal or author checks. Settings reach `tui` as plain values and nothing below `cli` reads the config file. `config` depends only on `error`, `serde` and `toml`, never on `store`, `review`, `tui`, `cli` or ratatui.
+- `cli` loads and validates the config file through `config`; the TUI and `ptal config` resolve effective settings with their sources, while other commands only validate the file. A broken config is refused before store, terminal or author checks. Settings reach `tui` as plain values and nothing below `cli` reads the config file. `config` depends only on `error` and `toml`, never on `store`, `review`, `tui`, `cli` or ratatui.
 - `cli` only constructs the `Store` (in `main` and in tests) to build `Reviews`.
 
 ## Key idea: revisions and anchoring
@@ -71,7 +71,7 @@ No trait is built for other presentations while there is one.
 - **The front ends split the work.** The CLI is what an agent drives; the TUI is what the human drives. Both reach the same `review` operations, so any rule is enforced once.
 - **One interface map.** [docs/interfaces.md](docs/interfaces.md) pairs each CLI command with its TUI key. Any change to either front end's surface updates it in the same change.
 - **Lines are 1-based and inclusive** everywhere in the model and on the wire.
-- **Enter keys follow the terminal.** In the comment box, when enhanced keyboard reporting is enabled (kitty protocol, detected before the screen is taken over), `enter` saves and `shift+enter` / `alt+enter` starts a new line; otherwise `enter` starts a new line and `ctrl+s` saves. `ctrl+s` always saves. `--enter auto|save|newline`, `PTAL_ENTER` and config `enter` override detection (flag > env > file > default `auto`).
+- **Enter keys follow the terminal.** In the comment box, when enhanced keyboard reporting is enabled (kitty protocol, detected before the screen is taken over), `enter` saves and `shift+enter` / `alt+enter` starts a new line; otherwise `enter` starts a new line and `ctrl+s` saves. `ctrl+s` always saves. `--enter auto|save|newline`, `PTAL_ENTER` and config `enter` override detection (flag > env > file > default `auto`); an invalid `PTAL_ENTER` is reported only where that setting is used: the TUI and `ptal config`.
 - **Time is injected** (the clock, and `wait`'s ticker) so core logic is testable deterministically. Ids come from `Review::next_comment_id`, plain state, and nothing is random.
 - **Lints live in `Cargo.toml`'s `[lints]`:** a short curated list of clippy lints that caught real issues, not the `pedantic` group.
 - **Forward compatibility.** `schema_version` on every persisted file; newer versions are refused. Older `review.json`s load through serde defaults, and legacy anchors are adopted on the next write. There is no migration step.

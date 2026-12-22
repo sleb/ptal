@@ -669,14 +669,9 @@ fn config_json(settings: &config::Settings) -> serde_json::Value {
         .entries()
         .into_iter()
         .map(|entry| {
-            let value = match entry.value {
-                config::SettingValue::String(value) => json!(value),
-                config::SettingValue::Bool(value) => json!(value),
-                config::SettingValue::Null => serde_json::Value::Null,
-            };
             (
                 entry.key.to_string(),
-                json!({"value": value, "source": entry.source.as_str()}),
+                json!({"value": entry.value, "source": entry.source.as_str()}),
             )
         })
         .collect();
@@ -698,16 +693,11 @@ fn config_text(settings: &config::Settings) -> String {
         None => text.push_str("config: none (missing)\n"),
     }
     for entry in settings.entries() {
-        let value = match entry.value {
-            config::SettingValue::String(value) => value,
-            config::SettingValue::Bool(value) => value.to_string(),
-            config::SettingValue::Null => "null".to_string(),
-        };
         let _ = writeln!(
             text,
             "{} = {}  ({})",
             entry.key,
-            value,
+            entry.value,
             entry.source.as_str()
         );
     }
@@ -794,6 +784,148 @@ fn render_text(threads: &[ThreadView]) -> String {
     blocks.join("\n")
 }
 
+/// A parsed invocation after `skill` and `config` are split out.
+enum Action<'a> {
+    Skill,
+    Config,
+    Data(DataCommand<'a>),
+}
+
+/// The agent data commands, narrowed so `run_command` and `dispatch` never
+/// see `skill` or `config`.
+enum DataCommand<'a> {
+    Comments {
+        file: &'a Path,
+        all: bool,
+    },
+    Add {
+        file: &'a Path,
+        lines: (u32, u32),
+        body: &'a str,
+        author: Option<&'a str>,
+    },
+    Resolve {
+        file: &'a Path,
+        id: &'a str,
+        author: Option<&'a str>,
+        note: Option<&'a str>,
+    },
+    Reply {
+        file: &'a Path,
+        id: &'a str,
+        body: &'a str,
+        author: Option<&'a str>,
+    },
+    Reopen {
+        file: &'a Path,
+        id: Option<&'a str>,
+        author: Option<&'a str>,
+        note: Option<&'a str>,
+        side: Option<SideArg>,
+    },
+    Handoff {
+        file: &'a Path,
+        author: Option<&'a str>,
+        side: SideArg,
+        note: Option<&'a str>,
+    },
+    Wait {
+        file: &'a Path,
+        timeout: Option<u64>,
+    },
+}
+
+impl<'a> DataCommand<'a> {
+    fn file(&self) -> &'a Path {
+        match self {
+            Self::Comments { file, .. }
+            | Self::Add { file, .. }
+            | Self::Resolve { file, .. }
+            | Self::Reply { file, .. }
+            | Self::Reopen { file, .. }
+            | Self::Handoff { file, .. }
+            | Self::Wait { file, .. } => file,
+        }
+    }
+}
+
+fn classify(command: &Command) -> Action<'_> {
+    match command {
+        Command::Skill => Action::Skill,
+        Command::Config => Action::Config,
+        Command::Comments { file, all } => Action::Data(DataCommand::Comments {
+            file: file.as_path(),
+            all: *all,
+        }),
+        Command::Add {
+            file,
+            lines,
+            body,
+            author,
+        } => Action::Data(DataCommand::Add {
+            file: file.as_path(),
+            lines: *lines,
+            body,
+            author: author.as_deref(),
+        }),
+        Command::Resolve {
+            file,
+            id,
+            author,
+            note,
+        } => Action::Data(DataCommand::Resolve {
+            file: file.as_path(),
+            id,
+            author: author.as_deref(),
+            note: note.as_deref(),
+        }),
+        Command::Reply {
+            file,
+            id,
+            body,
+            author,
+        } => Action::Data(DataCommand::Reply {
+            file: file.as_path(),
+            id,
+            body,
+            author: author.as_deref(),
+        }),
+        Command::Reopen {
+            file,
+            id,
+            author,
+            note,
+            side,
+        } => Action::Data(DataCommand::Reopen {
+            file: file.as_path(),
+            id: id.as_deref(),
+            author: author.as_deref(),
+            note: note.as_deref(),
+            side: *side,
+        }),
+        Command::Handoff {
+            file,
+            author,
+            side,
+            note,
+        } => Action::Data(DataCommand::Handoff {
+            file: file.as_path(),
+            author: author.as_deref(),
+            side: *side,
+            note: note.as_deref(),
+        }),
+        Command::Wait { file, timeout } => Action::Data(DataCommand::Wait {
+            file: file.as_path(),
+            timeout: *timeout,
+        }),
+    }
+}
+
+fn load_settings(facts: &config::Facts, flags: config::Flags) -> Result<config::Settings, Failure> {
+    let loaded = config::load(facts)?;
+    config::resolve(loaded, facts, flags).map_err(|error| Failure::Usage(error.to_string()))
+}
+
 /// Parse `args` (including the program name), execute, and return the exit
 /// status. Data goes to `out`, errors to `err`.
 pub fn run<C: Clock, T: Ticker>(
@@ -820,40 +952,24 @@ pub fn run<C: Clock, T: Ticker>(
     };
 
     let json = cli.json;
-    if cli.command.is_none() && cli.file.is_none() {
-        let failure = Failure::Usage("a FILE or a COMMAND is required; see --help".to_string());
-        return report(&failure, env, json, err, None);
-    }
-    let settings = if matches!(&cli.command, Some(Command::Skill)) {
-        None
-    } else {
-        let loaded = match config::load(&env.config) {
-            Ok(loaded) => loaded,
-            Err(error) => return report(&Failure::Core(error), env, json, err, None),
-        };
-        let flags = config::Flags {
-            enter: cli.enter.map(config::EnterSetting::from),
-        };
-        match config::resolve(loaded, &env.config, flags) {
-            Ok(settings) => Some(settings),
-            Err(error) => {
-                return report(&Failure::Usage(error.to_string()), env, json, err, None);
-            }
-        }
+    let flags = config::Flags {
+        enter: cli.enter.map(config::EnterSetting::from),
     };
     let result = match (&cli.command, &cli.file) {
-        (Some(Command::Config), _) => {
-            let settings = settings.as_ref().expect("settings load for config");
-            let output = Output::Config(settings.clone());
-            emit_output(&output, None, env, out, json)
+        (None, None) => Err(Failure::Usage(
+            "a FILE or a COMMAND is required; see --help".to_string(),
+        )),
+        (Some(command), _) => match classify(command) {
+            Action::Skill => emit_output(&Output::Skill, None, env, out, json),
+            Action::Config => load_settings(&env.config, flags)
+                .and_then(|settings| emit_output(&Output::Config(settings), None, env, out, json)),
+            Action::Data(data) => config::load(&env.config)
+                .map_err(Failure::Core)
+                .and_then(|_| run_command(data, env, out, json)),
+        },
+        (None, Some(file)) => {
+            load_settings(&env.config, flags).and_then(|settings| launch_tui(file, &settings, env))
         }
-        (Some(command), _) => run_command(command, env, out, json),
-        (None, Some(file)) => launch_tui(
-            file,
-            settings.as_ref().expect("settings load for a file"),
-            env,
-        ),
-        (None, None) => unreachable!("checked above"),
     };
     match result {
         Ok(()) => 0,
@@ -897,25 +1013,16 @@ fn report<C: Clock, T: Ticker>(
     }
 }
 
-/// Execute an agent command and print its result to `out`.
+/// Execute an agent data command and print its result to `out`.
 fn run_command<C: Clock, T: Ticker>(
-    command: &Command,
+    command: DataCommand<'_>,
     env: &Env<C, T>,
     out: &mut dyn Write,
     json: bool,
 ) -> Result<(), Failure> {
-    let file = match command {
-        Command::Comments { file, .. }
-        | Command::Add { file, .. }
-        | Command::Resolve { file, .. }
-        | Command::Reply { file, .. }
-        | Command::Reopen { file, .. }
-        | Command::Handoff { file, .. }
-        | Command::Wait { file, .. } => Some(file),
-        Command::Skill | Command::Config => None,
-    };
+    let file = command.file();
     let output = dispatch(command, env)?;
-    emit_output(&output, file.map(PathBuf::as_path), env, out, json)
+    emit_output(&output, Some(file), env, out, json)
 }
 
 /// Render an already-computed output to `out`.
@@ -971,85 +1078,77 @@ fn launch_tui<C: Clock, T: Ticker>(
     tui::run(app, reviews, file, author).map_err(Failure::Terminal)
 }
 
-fn dispatch<C: Clock, T: Ticker>(command: &Command, env: &Env<C, T>) -> Result<Output, Failure> {
-    // The skill is a constant: it needs no data dir.
-    let reviews = match (&env.reviews, command) {
-        (_, Command::Skill) => return Ok(Output::Skill),
-        (Some(reviews), _) => reviews,
-        (None, _) => return Err(Failure::Core(Error::NoDataDir)),
-    };
-    let author = |flag: &Option<String>| resolve_author(flag.as_deref(), env.author_env.as_deref());
+fn dispatch<C: Clock, T: Ticker>(
+    command: DataCommand<'_>,
+    env: &Env<C, T>,
+) -> Result<Output, Failure> {
+    let reviews = env
+        .reviews
+        .as_ref()
+        .ok_or(Failure::Core(Error::NoDataDir))?;
     match command {
-        Command::Comments { file, all } => Ok(Output::Threads(reviews.view(file, *all)?)),
-        Command::Add {
+        DataCommand::Comments { file, all } => Ok(Output::Threads(reviews.view(file, all)?)),
+        DataCommand::Add {
             file,
             lines: (start, end),
             body,
-            author: flag,
+            author,
         } => {
-            let author = author(flag)?;
-            let thread = reviews.add_thread(file, *start, *end, body, &author)?;
+            let author = resolve_author(author, env.author_env.as_deref())?;
+            let thread = reviews.add_thread(file, start, end, body, &author)?;
             Ok(Output::Thread(thread, ThreadWrite::Added))
         }
-        Command::Resolve {
+        DataCommand::Resolve {
             file,
             id,
-            author: flag,
+            author,
             note,
         } => {
-            let author = author(flag)?;
-            let thread = reviews.resolve(file, id, &author, note.as_deref())?;
+            let author = resolve_author(author, env.author_env.as_deref())?;
+            let thread = reviews.resolve(file, id, &author, note)?;
             Ok(Output::Thread(thread, ThreadWrite::Resolved))
         }
-        Command::Reply {
+        DataCommand::Reply {
             file,
             id,
             body,
-            author: flag,
+            author,
         } => {
-            let author = author(flag)?;
+            let author = resolve_author(author, env.author_env.as_deref())?;
             let thread = reviews.reply(file, id, body, &author)?;
             Ok(Output::Thread(thread, ThreadWrite::Replied))
         }
-        Command::Reopen {
+        DataCommand::Reopen {
             file,
-            id: Some(id),
-            author: flag,
-            note,
-            ..
-        } => {
-            let author = author(flag)?;
-            let thread = reviews.reopen(file, id, &author, note.as_deref())?;
-            Ok(Output::Thread(thread, ThreadWrite::Reopened))
-        }
-        Command::Reopen {
-            file,
-            id: None,
-            author: flag,
+            id,
+            author,
             note,
             side,
         } => {
-            let author = author(flag)?;
-            let side = side.unwrap_or(SideArg::Agent).into();
-            let review = reviews.reopen_review(file, side, &author, note.as_deref())?;
-            Ok(Output::Reopened(review))
+            let author = resolve_author(author, env.author_env.as_deref())?;
+            if let Some(id) = id {
+                let thread = reviews.reopen(file, id, &author, note)?;
+                Ok(Output::Thread(thread, ThreadWrite::Reopened))
+            } else {
+                let side = side.unwrap_or(SideArg::Agent).into();
+                let review = reviews.reopen_review(file, side, &author, note)?;
+                Ok(Output::Reopened(review))
+            }
         }
-        Command::Handoff {
+        DataCommand::Handoff {
             file,
-            author: flag,
+            author,
             side,
             note,
         } => {
-            let author = author(flag)?;
-            let handed = reviews.hand_off(file, (*side).into(), &author, note.as_deref())?;
+            let author = resolve_author(author, env.author_env.as_deref())?;
+            let handed = reviews.hand_off(file, side.into(), &author, note)?;
             Ok(Output::HandedOff(handed))
         }
-        Command::Wait { file, timeout } => {
+        DataCommand::Wait { file, timeout } => {
             let timeout = timeout.map(std::time::Duration::from_secs);
             Ok(Output::Waited(reviews.wait(file, timeout, &env.ticker)?))
         }
-        Command::Skill => Ok(Output::Skill),
-        Command::Config => unreachable!("config is handled before dispatch"),
     }
 }
 
@@ -1083,7 +1182,7 @@ pub fn main() -> ExitCode {
             .map(|store| Reviews::with_clock(store, SystemClock)),
         author_env: std::env::var("PTAL_AUTHOR").ok(),
         user: std::env::var("USER").ok(),
-        config: config::Facts::from_lookup(|key| std::env::var(key).ok()),
+        config: config::Facts::from_lookup(|key| std::env::var_os(key)),
         stdin_is_tty: io::stdin().is_terminal(),
         stdout_is_tty,
         stderr_is_tty,
@@ -1648,7 +1747,7 @@ mod tests {
         ] {
             fs::write(&path, format!("enter = \"{value}\"\n")).unwrap();
             let facts = config::Facts {
-                ptal_config: Some(path.to_string_lossy().into_owned()),
+                ptal_config: Some(path.clone().into_os_string()),
                 ..config::Facts::default()
             };
             let settings = config::resolve(
@@ -1683,7 +1782,7 @@ mod tests {
         fs::write(&path, "enter = \"bogus\"\n").unwrap();
         let env = Env {
             config: config::Facts {
-                ptal_config: Some(path.to_string_lossy().into_owned()),
+                ptal_config: Some(path.into_os_string()),
                 ..config::Facts::default()
             },
             stdin_is_tty: false,
@@ -2191,7 +2290,7 @@ c2  open  outdated  lines 3-4
         let fx = fixture("one\n");
         let path = fx._tmp.path().join("config.toml");
         let facts = config::Facts {
-            ptal_config: Some(path.to_string_lossy().into_owned()),
+            ptal_config: Some(path.clone().into_os_string()),
             ..config::Facts::default()
         };
 
@@ -2252,7 +2351,7 @@ c2  open  outdated  lines 3-4
         );
 
         let facts = config::Facts {
-            ptal_config: Some(path.to_string_lossy().into_owned()),
+            ptal_config: Some(path.clone().into_os_string()),
             ..config::Facts::default()
         };
         let missing = fx.run_with(&["config"], &fx.env_with_config(facts.clone(), true));

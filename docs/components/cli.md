@@ -10,7 +10,7 @@
 - `run` splits into `run_command` and `launch_tui`.
 - `launch_tui` refuses everything it can before the terminal is touched: no TTY on stdin and stdout (`not_a_terminal`), blank `$USER` (`missing_author`), unreadable file.
 - The TUI's author is `$USER` (via `Env.user`), never `PTAL_AUTHOR`.
-- The comment-box enter preference is `--enter` (bare `ptal <FILE>` only), else `PTAL_ENTER`, else file `enter`, else auto. `config::resolve` records the value and source; `launch_tui` converts it to `EnterPreference`, resolves it with `tui::resolve_enter_keys` and passes the `EnterKeys` to `tui::open`.
+- The comment-box enter preference is `--enter` (bare `ptal <FILE>` only), else `PTAL_ENTER`, else file `enter`, else auto. `config::resolve` records the value and source; `launch_tui` converts it to `EnterPreference`, resolves it with `tui::resolve_enter_keys` and passes the `EnterKeys` to `tui::open`. Data commands validate the config file but do not resolve `PTAL_ENTER`, so a bad enter environment override never breaks them.
 
 ## Commands
 - `comments`, `add`, `resolve`, `reply`, `reopen`, `handoff`, `wait`, `skill`, `config`.
@@ -65,7 +65,7 @@
 
 ### `config`
 - Prints `{"path", "exists", "settings": {"<dotted.key>": {"value", "source"}}}`. `path` is a string or `null`; `exists` is whether the file was read; sources are `flag`, `env`, `file` or `default`.
-- `value` is the effective value: a string, a boolean or `null`. Entries come from `Settings::entries()` in stable key order.
+- `value` is the setting's string value; the only setting today is `enter` (`auto`, `save` or `newline`). Entries come from `Settings::entries()` in stable key order.
 - On a TTY (without `--json`) it prints `config: <path> (found|missing)` or `config: none (missing)`, then one `key = value  (source)` line per setting.
 - A broken config fails with `config_invalid` before this output; `--help` on the command documents the shape and an example file.
 

@@ -166,11 +166,13 @@ review fails with that read's error (`io`, exit `1`). On a TTY: the
 ### Configuration
 
 The config file is `$XDG_CONFIG_HOME/ptal/config.toml` (default
-`~/.config/ptal/config.toml`, on macOS too), or `PTAL_CONFIG`. A missing file
-means defaults; malformed TOML, an unknown key or an invalid value fails with
-`config_invalid` naming the file and key, before store, terminal or author
-checks. Precedence is flag > environment > config file > default; blank
-environment values count as unset.
+`~/.config/ptal/config.toml`, on macOS too), or `PTAL_CONFIG`; a relative
+`XDG_CONFIG_HOME` is ignored. A missing file means defaults; malformed TOML,
+an unknown key or an invalid value fails with `config_invalid` naming the file
+and key, before store, terminal or author checks. Precedence is
+flag > environment > config file > default; blank environment values count
+as unset, file values are strict, and `PTAL_ENTER` is only validated where it
+is used (the TUI and `ptal config`).
 
 `ptal config` takes no `<file>` argument and no flags besides global `--json`.
 It exits `0` and needs no data directory. Off a TTY or with `--json`, it prints
@@ -270,7 +272,8 @@ the terminal is taken over.
   `--side`, and no `--as`, since it only reads.
 - **Only the human closes a review.** The CLI has no close command; the
   agent reads the verdict and note from `comments`.
-- **Navigation, quitting and viewing settings** are TUI-free; the agent has no cursor and the TUI has no settings screen. The agent checks effective settings with `ptal config`.
+- **Navigation and quitting** are TUI-only; the agent has no cursor.
+- **Viewing settings is CLI-only.** `ptal config` reports effective settings; the TUI has no settings screen.
 - **The TUI reads threads, adds threads on a line or a line range, replies,
   resolves and reopens.** Notes on resolve and reopen are CLI-only, and so is
   a note on reopening a review (`O` takes none); hand-offs and closes take a
