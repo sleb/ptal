@@ -1,0 +1,748 @@
+//! User configuration: where the config file lives, what it contains, and
+//! which source wins for each setting.
+//!
+//! This module never reads `std::env` directly; [`Facts`] carries the process
+//! environment in from the CLI. It depends only on `error`, `serde` and
+//! `toml`, never on `store`, `review`, `tui`, `cli` or ratatui.
+
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use crate::error::{Error, Result};
+
+/// Process environment facts the config layer may read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Facts {
+    /// `PTAL_CONFIG`: explicit config file path.
+    pub ptal_config: Option<String>,
+    /// `XDG_CONFIG_HOME`: base directory for the default config path.
+    pub xdg_config_home: Option<String>,
+    /// `HOME`: fallback base directory for the default config path.
+    pub home: Option<String>,
+    /// `PTAL_ENTER`: comment-box enter-key override.
+    pub ptal_enter: Option<String>,
+}
+
+impl Facts {
+    /// Capture the config facts through an injected environment lookup.
+    #[must_use]
+    pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
+        Self {
+            ptal_config: get("PTAL_CONFIG"),
+            xdg_config_home: get("XDG_CONFIG_HOME"),
+            home: get("HOME"),
+            ptal_enter: get("PTAL_ENTER"),
+        }
+    }
+}
+
+/// The comment-box enter-key preference from the config or an override.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnterSetting {
+    /// Let ptal detect the terminal's keyboard support.
+    Auto,
+    /// Always use enhanced keys.
+    Save,
+    /// Always use legacy keys.
+    Newline,
+}
+
+impl EnterSetting {
+    fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "auto" => Some(Self::Auto),
+            "save" => Some(Self::Save),
+            "newline" => Some(Self::Newline),
+            _ => None,
+        }
+    }
+
+    /// The setting's wire name: `auto`, `save` or `newline`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Save => "save",
+            Self::Newline => "newline",
+        }
+    }
+}
+
+/// Where an effective setting came from, from highest precedence to lowest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// A command-line flag.
+    Flag,
+    /// An environment variable.
+    Env,
+    /// The config file.
+    File,
+    /// The built-in default.
+    Default,
+}
+
+impl Source {
+    /// The source's stable lowercase name.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Flag => "flag",
+            Self::Env => "env",
+            Self::File => "file",
+            Self::Default => "default",
+        }
+    }
+}
+
+/// A setting's effective value together with the source that supplied it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sourced<T> {
+    /// The effective value.
+    pub value: T,
+    /// Where the value came from.
+    pub source: Source,
+}
+
+/// Command-line flags that override config settings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Flags {
+    /// `--enter`, if given.
+    pub enter: Option<EnterSetting>,
+}
+
+/// Effective settings after applying flag > environment > file > default.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settings {
+    /// The resolved config path, or `None` when no base directory is usable.
+    pub path: Option<PathBuf>,
+    /// Whether the file at `path` existed and was read.
+    pub exists: bool,
+    /// The comment-box enter-key preference and its source.
+    pub enter: Sourced<EnterSetting>,
+}
+
+/// The effective value of one setting, ready to print as text or JSON.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettingValue {
+    /// A string value.
+    String(String),
+    /// A boolean value.
+    Bool(bool),
+    /// No value could be resolved.
+    Null,
+}
+
+/// One row of `ptal config`: a dotted key, its effective value and source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// The dotted config key.
+    pub key: &'static str,
+    /// The effective value.
+    pub value: SettingValue,
+    /// Where the value came from.
+    pub source: Source,
+}
+
+impl Settings {
+    /// Every setting in stable display order.
+    #[must_use]
+    pub fn entries(&self) -> Vec<Entry> {
+        vec![Entry {
+            key: "enter",
+            value: SettingValue::String(self.enter.value.as_str().to_string()),
+            source: self.enter.source,
+        }]
+    }
+}
+
+/// An environment override that is present but invalid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolveError {
+    /// An environment variable's non-blank value failed validation.
+    InvalidValue {
+        /// The environment variable's name.
+        key: &'static str,
+        /// The rejected value.
+        value: String,
+        /// What was expected.
+        expected: &'static str,
+    },
+}
+
+impl fmt::Display for ResolveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidValue {
+                key,
+                value,
+                expected,
+            } => write!(f, "invalid {key} {value:?}: expected {expected}"),
+        }
+    }
+}
+
+impl std::error::Error for ResolveError {}
+
+/// Validated contents of the config file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FileConfig {
+    /// `enter = "auto" | "save" | "newline"`, if present.
+    pub enter: Option<EnterSetting>,
+}
+
+/// The config file that was looked for, whether it existed, and its contents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadedConfig {
+    /// The resolved config path, or `None` when no base directory is usable.
+    pub path: Option<PathBuf>,
+    /// Whether the file at `path` existed and was read.
+    pub exists: bool,
+    /// Defaults plus whatever the file set.
+    pub file: FileConfig,
+}
+
+/// Resolve the config file path from process facts.
+///
+/// `PTAL_CONFIG`, then `$XDG_CONFIG_HOME/ptal/config.toml`, then
+/// `$HOME/.config/ptal/config.toml`. Blank variables count as unset.
+#[must_use]
+pub fn config_path(facts: &Facts) -> Option<PathBuf> {
+    if let Some(path) = non_blank(facts.ptal_config.as_deref()) {
+        return Some(PathBuf::from(path));
+    }
+    if let Some(xdg) = non_blank(facts.xdg_config_home.as_deref()) {
+        return Some(Path::new(xdg).join("ptal").join("config.toml"));
+    }
+    non_blank(facts.home.as_deref()).map(|home| {
+        Path::new(home)
+            .join(".config")
+            .join("ptal")
+            .join("config.toml")
+    })
+}
+
+/// Load and validate the config file named by `facts`.
+///
+/// A missing file is not an error: defaults apply and `exists` is false.
+///
+/// # Errors
+/// [`crate::Error::ConfigInvalid`] for non-UTF-8 or malformed TOML, unknown
+/// keys, or invalid values; [`crate::Error::Io`] for any other read error.
+pub fn load(facts: &Facts) -> Result<LoadedConfig> {
+    let Some(path) = config_path(facts) else {
+        return Ok(LoadedConfig {
+            path: None,
+            exists: false,
+            file: FileConfig::default(),
+        });
+    };
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {
+            return Ok(LoadedConfig {
+                path: Some(path),
+                exists: false,
+                file: FileConfig::default(),
+            });
+        }
+        Err(source) => return Err(Error::Io { path, source }),
+    };
+    let text = String::from_utf8(bytes)
+        .map_err(|_| config_invalid(&path, None, "file is not valid UTF-8".to_string()))?;
+    let table: toml::Table = text
+        .parse()
+        .map_err(|error: toml::de::Error| config_invalid(&path, None, error.to_string()))?;
+    let file = validate(&path, &table)?;
+    Ok(LoadedConfig {
+        path: Some(path),
+        exists: true,
+        file,
+    })
+}
+
+/// Resolve effective settings from a loaded config, process facts and flags.
+///
+/// Precedence is flag > environment > config file > default. Blank
+/// environment overrides count as unset.
+///
+/// # Errors
+/// [`ResolveError::InvalidValue`] when a non-blank environment override is
+/// invalid.
+pub fn resolve(
+    loaded: LoadedConfig,
+    facts: &Facts,
+    flags: Flags,
+) -> std::result::Result<Settings, ResolveError> {
+    let enter = if let Some(value) = flags.enter {
+        Sourced {
+            value,
+            source: Source::Flag,
+        }
+    } else if let Some(raw) = non_blank(facts.ptal_enter.as_deref()) {
+        let value = raw.trim();
+        let parsed = EnterSetting::parse(value).ok_or_else(|| ResolveError::InvalidValue {
+            key: "PTAL_ENTER",
+            value: value.to_string(),
+            expected: "auto, save or newline",
+        })?;
+        Sourced {
+            value: parsed,
+            source: Source::Env,
+        }
+    } else if let Some(value) = loaded.file.enter {
+        Sourced {
+            value,
+            source: Source::File,
+        }
+    } else {
+        Sourced {
+            value: EnterSetting::Auto,
+            source: Source::Default,
+        }
+    };
+    Ok(Settings {
+        path: loaded.path,
+        exists: loaded.exists,
+        enter,
+    })
+}
+
+fn validate(path: &Path, table: &toml::Table) -> Result<FileConfig> {
+    for key in table.keys() {
+        if key != "enter" {
+            return Err(config_invalid(
+                path,
+                Some(key.clone()),
+                "unknown key".to_string(),
+            ));
+        }
+    }
+    let enter = match table.get("enter") {
+        None => None,
+        Some(toml::Value::String(value)) => Some(EnterSetting::parse(value).ok_or_else(|| {
+            config_invalid(
+                path,
+                Some("enter".to_string()),
+                format!("expected auto, save or newline, got {value:?}"),
+            )
+        })?),
+        Some(_) => {
+            return Err(config_invalid(
+                path,
+                Some("enter".to_string()),
+                "expected a string: auto, save or newline".to_string(),
+            ));
+        }
+    };
+    Ok(FileConfig { enter })
+}
+
+fn non_blank(value: Option<&str>) -> Option<&str> {
+    value.filter(|v| !v.trim().is_empty())
+}
+
+fn config_invalid(path: &Path, key: Option<String>, reason: String) -> Error {
+    Error::ConfigInvalid {
+        path: path.to_path_buf(),
+        key,
+        reason,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Error;
+    use std::collections::HashMap;
+    use std::fs;
+    use tempfile::TempDir;
+
+    fn facts(vars: &[(&str, &str)]) -> Facts {
+        let map: HashMap<_, _> = vars.iter().copied().collect();
+        Facts::from_lookup(|key| map.get(key).map(|value| (*value).to_string()))
+    }
+
+    fn write_config(content: &[u8]) -> (TempDir, PathBuf, Facts) {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.toml");
+        fs::write(&path, content).unwrap();
+        let facts = facts(&[("PTAL_CONFIG", path.to_str().unwrap())]);
+        (tmp, path, facts)
+    }
+
+    fn invalid(err: Error) -> (PathBuf, Option<String>, String) {
+        match err {
+            Error::ConfigInvalid { path, key, reason } => (path, key, reason),
+            other => panic!("expected ConfigInvalid, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn config_path_prefers_ptal_config() {
+        let facts = facts(&[
+            ("PTAL_CONFIG", "/p/custom.toml"),
+            ("XDG_CONFIG_HOME", "/x"),
+            ("HOME", "/h"),
+        ]);
+        assert_eq!(config_path(&facts), Some(PathBuf::from("/p/custom.toml")));
+    }
+
+    #[test]
+    fn config_path_falls_back_to_xdg_then_home() {
+        assert_eq!(
+            config_path(&facts(&[("XDG_CONFIG_HOME", "/x"), ("HOME", "/h")])),
+            Some(PathBuf::from("/x/ptal/config.toml"))
+        );
+        assert_eq!(
+            config_path(&facts(&[("HOME", "/h")])),
+            Some(PathBuf::from("/h/.config/ptal/config.toml"))
+        );
+    }
+
+    #[test]
+    fn config_path_treats_blank_vars_as_unset_and_needs_a_base() {
+        let blank = facts(&[
+            ("PTAL_CONFIG", "  "),
+            ("XDG_CONFIG_HOME", ""),
+            ("HOME", "/h"),
+        ]);
+        assert_eq!(
+            config_path(&blank),
+            Some(PathBuf::from("/h/.config/ptal/config.toml"))
+        );
+        assert_eq!(config_path(&facts(&[])), None);
+        assert_eq!(
+            config_path(&facts(&[
+                ("PTAL_CONFIG", ""),
+                ("XDG_CONFIG_HOME", " "),
+                ("HOME", "")
+            ])),
+            None
+        );
+    }
+
+    #[test]
+    fn no_config_path_means_defaults_and_no_file() {
+        let loaded = load(&facts(&[])).unwrap();
+        assert_eq!(loaded.path, None);
+        assert!(!loaded.exists);
+        assert_eq!(loaded.file, FileConfig::default());
+    }
+
+    #[test]
+    fn a_missing_file_is_defaults_and_exists_false() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("missing.toml");
+        let facts = facts(&[("PTAL_CONFIG", path.to_str().unwrap())]);
+
+        let loaded = load(&facts).unwrap();
+
+        assert_eq!(loaded.path, Some(path));
+        assert!(!loaded.exists);
+        assert_eq!(loaded.file, FileConfig::default());
+    }
+
+    #[test]
+    fn an_empty_file_is_valid() {
+        let (_tmp, path, facts) = write_config(b"");
+
+        let loaded = load(&facts).unwrap();
+
+        assert_eq!(loaded.path, Some(path));
+        assert!(loaded.exists);
+        assert_eq!(loaded.file, FileConfig::default());
+    }
+
+    #[test]
+    fn enter_accepts_auto_save_and_newline() {
+        for (raw, expected) in [
+            ("auto", EnterSetting::Auto),
+            ("save", EnterSetting::Save),
+            ("newline", EnterSetting::Newline),
+        ] {
+            let (_tmp, _path, facts) = write_config(format!("enter = \"{raw}\"\n").as_bytes());
+            let loaded = load(&facts).unwrap();
+            assert_eq!(loaded.file.enter, Some(expected), "{raw}");
+        }
+    }
+
+    #[test]
+    fn malformed_toml_is_config_invalid_naming_the_file() {
+        let (_tmp, path, facts) = write_config(b"enter = [\n");
+
+        let err = load(&facts).unwrap_err();
+        let (err_path, key, _reason) = invalid(err);
+        assert_eq!(err_path, path);
+        assert_eq!(key, None);
+    }
+
+    #[test]
+    fn non_utf8_is_config_invalid_naming_the_file() {
+        let (_tmp, path, facts) = write_config(&[0xff, 0xfe]);
+
+        let err = load(&facts).unwrap_err();
+        let (err_path, key, reason) = invalid(err);
+        assert_eq!(err_path, path);
+        assert_eq!(key, None);
+        assert!(reason.to_lowercase().contains("utf-8"), "{reason}");
+    }
+
+    #[test]
+    fn unknown_keys_are_config_invalid_naming_file_and_key() {
+        for content in [b"bogus = 1\n".as_slice(), b"[bogus]\nx = 1\n".as_slice()] {
+            let (_tmp, path, facts) = write_config(content);
+            let err = load(&facts).unwrap_err();
+            let text = err.to_string();
+            assert!(text.contains(path.to_str().unwrap()), "{text}");
+            assert!(text.contains("bogus"), "{text}");
+            let (err_path, key, _reason) = invalid(err);
+            assert_eq!(err_path, path);
+            assert_eq!(key.as_deref(), Some("bogus"));
+        }
+    }
+
+    #[test]
+    fn invalid_enter_values_are_config_invalid_naming_file_and_key() {
+        for content in [b"enter = \"bogus\"\n".as_slice(), b"enter = 1\n".as_slice()] {
+            let (_tmp, path, facts) = write_config(content);
+            let err = load(&facts).unwrap_err();
+            let text = err.to_string();
+            assert!(text.contains(path.to_str().unwrap()), "{text}");
+            assert!(text.contains("enter"), "{text}");
+            let (err_path, key, _reason) = invalid(err);
+            assert_eq!(err_path, path);
+            assert_eq!(key.as_deref(), Some("enter"));
+        }
+    }
+
+    #[test]
+    fn a_directory_at_the_config_path_is_an_io_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("config.toml");
+        fs::create_dir(&dir).unwrap();
+        let facts = facts(&[("PTAL_CONFIG", dir.to_str().unwrap())]);
+
+        match load(&facts) {
+            Err(Error::Io { path, .. }) => assert_eq!(path, dir),
+            other => panic!("expected Io, got {other:?}"),
+        }
+    }
+
+    fn loaded(enter: Option<EnterSetting>) -> LoadedConfig {
+        LoadedConfig {
+            path: Some(PathBuf::from("/x/config.toml")),
+            exists: true,
+            file: FileConfig { enter },
+        }
+    }
+
+    fn facts_with_enter(value: Option<&str>) -> Facts {
+        Facts::from_lookup(|key| match key {
+            "PTAL_ENTER" => value.map(str::to_string),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn enter_defaults_to_auto_with_default_source() {
+        let settings = resolve(loaded(None), &facts_with_enter(None), Flags::default()).unwrap();
+
+        assert_eq!(
+            settings.enter,
+            Sourced {
+                value: EnterSetting::Auto,
+                source: Source::Default,
+            }
+        );
+    }
+
+    #[test]
+    fn enter_respects_flag_env_file_default_and_records_the_source() {
+        let flag = Some(EnterSetting::Newline);
+        let env = Some("save");
+        let file = Some(EnterSetting::Auto);
+
+        let cases = [
+            (
+                loaded(file),
+                facts_with_enter(env),
+                Flags { enter: flag },
+                Sourced {
+                    value: EnterSetting::Newline,
+                    source: Source::Flag,
+                },
+            ),
+            (
+                loaded(file),
+                facts_with_enter(env),
+                Flags::default(),
+                Sourced {
+                    value: EnterSetting::Save,
+                    source: Source::Env,
+                },
+            ),
+            (
+                loaded(file),
+                facts_with_enter(None),
+                Flags::default(),
+                Sourced {
+                    value: EnterSetting::Auto,
+                    source: Source::File,
+                },
+            ),
+            (
+                loaded(None),
+                facts_with_enter(None),
+                Flags::default(),
+                Sourced {
+                    value: EnterSetting::Auto,
+                    source: Source::Default,
+                },
+            ),
+        ];
+        for (loaded, facts, flags, expected) in cases {
+            let settings = resolve(loaded, &facts, flags).unwrap();
+            assert_eq!(settings.enter, expected);
+        }
+    }
+
+    #[test]
+    fn a_blank_ptal_enter_falls_through_to_the_file_and_flag_wins_over_bad_env() {
+        for blank in ["", "   "] {
+            let settings = resolve(
+                loaded(Some(EnterSetting::Save)),
+                &facts_with_enter(Some(blank)),
+                Flags::default(),
+            )
+            .unwrap();
+            assert_eq!(settings.enter.source, Source::File, "{blank:?}");
+            assert_eq!(settings.enter.value, EnterSetting::Save, "{blank:?}");
+        }
+
+        let settings = resolve(
+            loaded(Some(EnterSetting::Auto)),
+            &facts_with_enter(Some("bogus")),
+            Flags {
+                enter: Some(EnterSetting::Save),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            settings.enter,
+            Sourced {
+                value: EnterSetting::Save,
+                source: Source::Flag,
+            }
+        );
+    }
+
+    #[test]
+    fn an_invalid_ptal_enter_is_an_env_error() {
+        let error = resolve(
+            loaded(None),
+            &facts_with_enter(Some(" bogus ")),
+            Flags::default(),
+        )
+        .unwrap_err();
+
+        assert!(matches!(
+            error,
+            ResolveError::InvalidValue {
+                key: "PTAL_ENTER",
+                ..
+            }
+        ));
+        let message = error.to_string();
+        for needle in ["PTAL_ENTER", "bogus", "auto", "save", "newline"] {
+            assert!(message.contains(needle), "{needle}: {message}");
+        }
+    }
+
+    #[test]
+    fn resolve_keeps_the_loaded_path_and_existence() {
+        let settings = resolve(
+            loaded(Some(EnterSetting::Save)),
+            &facts(&[]),
+            Flags::default(),
+        )
+        .unwrap();
+
+        assert_eq!(settings.path, Some(PathBuf::from("/x/config.toml")));
+        assert!(settings.exists);
+        assert_eq!(settings.enter.source, Source::File);
+        assert_eq!(settings.enter.value, EnterSetting::Save);
+    }
+
+    #[test]
+    fn enter_setting_wire_names_and_sources() {
+        assert_eq!(EnterSetting::Auto.as_str(), "auto");
+        assert_eq!(EnterSetting::Save.as_str(), "save");
+        assert_eq!(EnterSetting::Newline.as_str(), "newline");
+        assert_eq!(Source::Flag.as_str(), "flag");
+        assert_eq!(Source::Env.as_str(), "env");
+        assert_eq!(Source::File.as_str(), "file");
+        assert_eq!(Source::Default.as_str(), "default");
+    }
+
+    #[test]
+    fn settings_entries_list_every_setting_with_its_value_and_source() {
+        let defaults = resolve(loaded(None), &facts_with_enter(None), Flags::default()).unwrap();
+        assert_eq!(
+            defaults.entries(),
+            [Entry {
+                key: "enter",
+                value: SettingValue::String("auto".into()),
+                source: Source::Default,
+            }]
+        );
+
+        let file = resolve(
+            loaded(Some(EnterSetting::Save)),
+            &facts_with_enter(None),
+            Flags::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            file.entries(),
+            [Entry {
+                key: "enter",
+                value: SettingValue::String("save".into()),
+                source: Source::File,
+            }]
+        );
+
+        let env = resolve(
+            loaded(Some(EnterSetting::Save)),
+            &facts_with_enter(Some("newline")),
+            Flags::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            env.entries(),
+            [Entry {
+                key: "enter",
+                value: SettingValue::String("newline".into()),
+                source: Source::Env,
+            }]
+        );
+
+        let flag = resolve(
+            loaded(Some(EnterSetting::Auto)),
+            &facts_with_enter(Some("newline")),
+            Flags {
+                enter: Some(EnterSetting::Save),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            flag.entries(),
+            [Entry {
+                key: "enter",
+                value: SettingValue::String("save".into()),
+                source: Source::Flag,
+            }]
+        );
+    }
+}

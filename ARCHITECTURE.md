@@ -5,9 +5,9 @@ ptal is a terminal tool for reviewing a throwaway text file, usually a markdown 
 This document is the end-to-end view: the layering, how comments follow edits, the cross-cutting rules and distribution. Each component's invariants and contract are in its own doc under [docs/components/](docs/components/model.md).
 
 ```
-        ┌─────────┐      ┌─────────┐
-        │   tui   │      │   cli   │        front ends (no business rules)
-        └────┬────┘      └────┬────┘
+        ┌─────────┐      ┌─────────┐      ┌────────┐
+        │   tui   │      │   cli   │─────►│ config │   config file & env facts
+        └────┬────┘      └────┬────┘      └────────┘
              └───────┬────────┘
                ┌─────▼─────┐
                │  review   │   the only write path; enforces invariants
@@ -24,6 +24,7 @@ This document is the end-to-end view: the layering, how comments follow edits, t
 
 - Dependencies point downward only. `model` depends on nothing in the crate.
 - `tui` and `cli` never use `store` directly. They use `anchor` only for read-only mapping (the TUI keeps its cursor in place across a re-read) and never to change data.
+- `cli` loads and validates the config file through `config`, then resolves effective settings with their sources once; a broken config is refused before store, terminal or author checks. Settings reach `tui` as plain values and nothing below `cli` reads the config file. `config` depends only on `error`, `serde` and `toml`, never on `store`, `review`, `tui`, `cli` or ratatui.
 - `cli` only constructs the `Store` (in `main` and in tests) to build `Reviews`.
 
 ## Key idea: revisions and anchoring
@@ -55,6 +56,7 @@ No trait is built for other presentations while there is one.
 - [`anchor`](docs/components/anchor.md) — pure functions mapping line ranges between revisions, and listing what changed.
 - [`store`](docs/components/store.md) — persistence: the data dir, atomic `review.json`, the lock and the `revisions/` snapshots.
 - [`review`](docs/components/review.md) — the application core and the only write path: threads, turns, closing, `wait`, and the typed errors.
+- [`config`](docs/components/config.md) — the user config file: path resolution, strict TOML validation, defaults, and effective settings with their sources.
 - [`cli`](docs/components/cli.md) — the agent-facing front end: commands, JSON output, exit codes and `--help`.
 - [`tui`](docs/components/tui.md) — the human front end: the interactive review, live refresh, and rendering.
 - [`highlight`](docs/components/highlight.md) — markdown structure styling for the file view, under `tui`.
@@ -69,7 +71,7 @@ No trait is built for other presentations while there is one.
 - **The front ends split the work.** The CLI is what an agent drives; the TUI is what the human drives. Both reach the same `review` operations, so any rule is enforced once.
 - **One interface map.** [docs/interfaces.md](docs/interfaces.md) pairs each CLI command with its TUI key. Any change to either front end's surface updates it in the same change.
 - **Lines are 1-based and inclusive** everywhere in the model and on the wire.
-- **Enter keys follow the terminal.** In the comment box, when enhanced keyboard reporting is enabled (kitty protocol, detected before the screen is taken over), `enter` saves and `shift+enter` / `alt+enter` starts a new line; otherwise `enter` starts a new line and `ctrl+s` saves. `ctrl+s` always saves. `--enter auto|save|newline` and `PTAL_ENTER` override detection.
+- **Enter keys follow the terminal.** In the comment box, when enhanced keyboard reporting is enabled (kitty protocol, detected before the screen is taken over), `enter` saves and `shift+enter` / `alt+enter` starts a new line; otherwise `enter` starts a new line and `ctrl+s` saves. `ctrl+s` always saves. `--enter auto|save|newline`, `PTAL_ENTER` and config `enter` override detection (flag > env > file > default `auto`).
 - **Time is injected** (the clock, and `wait`'s ticker) so core logic is testable deterministically. Ids come from `Review::next_comment_id`, plain state, and nothing is random.
 - **Lints live in `Cargo.toml`'s `[lints]`:** a short curated list of clippy lints that caught real issues, not the `pedantic` group.
 - **Forward compatibility.** `schema_version` on every persisted file; newer versions are refused. Older `review.json`s load through serde defaults, and legacy anchors are adopted on the next write. There is no migration step.
@@ -127,4 +129,3 @@ Each item links the issue that holds its detail.
 - Late comments: every comment records the round and turn it was written in, so one written after its side handed off shows as late (#143).
 - Highlight: code blocks by language, non-markdown files, front matter, a toggle key (#134); themes (#49).
 - Distribution: Windows, musl, signing, installers (#136).
-- Config setting for the comment box's enter keys (#47).

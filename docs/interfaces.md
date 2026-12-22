@@ -41,6 +41,7 @@ acceptance criteria and link here instead of restating commands.
 | See whether a thread is stale | `state: "current" \| "outdated"` in `comments`; the range is where the anchored text is now (edits above move it), `outdated` once an anchored line is edited or removed, at a best guess with the original quote | `outdated` in the thread panel; the footer counts open outdated threads (`N outdated`); the gutter and panel follow the same mapped range | `view` |
 | Learn the tool | `ptal --help` is the one page an agent must read (the turn loop, concepts, conventions, exit codes); each `ptal <command> --help` has that command's output shape, errors and examples | `?` opens a full-screen key listing, grouped by mode. See [Learn the tool](#learn-the-tool) | none |
 | Get the agent skill | `ptal skill` prints the review-loop skill as markdown (not JSON, with or without `--json`); save it where your agent loads skills | n/a | none |
+| Show effective config | `ptal config` prints path, existence and each setting's value and source; JSON off a TTY or with `--json`. See [Configuration](#configuration) | n/a (uses settings; no screen) | none |
 
 ## Cross-cutting
 
@@ -88,8 +89,9 @@ Every box follows the same enter keys. Where the terminal reports modified
 enter (the kitty keyboard protocol, enabled by ptal when detected), plain
 `enter` saves and `shift+enter` / `alt+enter` start a new line; `ctrl+enter` is
 unbound. Otherwise (the auto fallback, or `newline`) `enter` starts a new line,
-as before. `ctrl+s` always saves. `--enter auto|save|newline` and `PTAL_ENTER`
-override detection: `save` skips the query and pushes the protocol best-effort
+as before. `ctrl+s` always saves. `--enter auto|save|newline`, `PTAL_ENTER` and
+`enter` in the config file override detection, in that precedence (default
+`auto`): `save` skips the query and pushes the protocol best-effort
 (on a terminal that cannot report modified enter, modified enter arrives as
 `enter`), `newline` skips it, and `auto` queries the terminal. Multi-line
 pastes need the terminal's bracketed paste: without it a pasted newline is an
@@ -161,6 +163,23 @@ review fails with that read's error (`io`, exit `1`). On a TTY: the
 `turn: agent` / `closed: approved` header and the note, or
 `timeout: still the human's turn`.
 
+### Configuration
+
+The config file is `$XDG_CONFIG_HOME/ptal/config.toml` (default
+`~/.config/ptal/config.toml`, on macOS too), or `PTAL_CONFIG`. A missing file
+means defaults; malformed TOML, an unknown key or an invalid value fails with
+`config_invalid` naming the file and key, before store, terminal or author
+checks. Precedence is flag > environment > config file > default; blank
+environment values count as unset.
+
+`ptal config` takes no `<file>` argument and no flags besides global `--json`.
+It exits `0` and needs no data directory. Off a TTY or with `--json`, it prints
+`{"path": string|null, "exists": bool, "settings": {"<dotted.key>":
+{"value": ..., "source": "flag"|"env"|"file"|"default"}}}`; on a TTY it prints
+the path (found or missing) and one `key = value  (source)` line per setting.
+The only setting today is `enter` (`auto`, `save` or `newline`; default
+`auto`). Sources are `flag`, `env`, `file` or `default`.
+
 ### Learn the tool
 
 `ptal --help` holds the turn loop (once per review, open `ptal <file>` for the
@@ -208,11 +227,14 @@ stderr carries one error. The table below is pinned by a unit test in
 |---|---|---|
 | `0` | Success (also `--help`, `--version`) | none |
 | `2` | The caller can fix the invocation | `usage`, `missing_author`, `not_found`, `invalid_range`, `empty_body`, `already_open`, `already_resolved`, `not_your_turn`, `missing_verdict`, `not_closed`, `already_closed`, `file_changed` |
-| `1` | Runtime failure | `file_unreadable`, `locked`, `unsupported_schema`, `io`, `corrupt`, `no_data_dir`, `not_a_terminal`, `terminal` |
+| `1` | Runtime failure | `file_unreadable`, `locked`, `unsupported_schema`, `io`, `corrupt`, `config_invalid`, `no_data_dir`, `not_a_terminal`, `terminal` |
 
 `no_data_dir` is reported only by commands that read or write review data.
 `--help`, `--version` and usage errors never touch the data directory, so they
 behave the same with `PTAL_DATA_DIR`, `XDG_DATA_HOME` and `HOME` all unset.
+`config_invalid` is malformed TOML, an unknown config key or an invalid value,
+reported before store, terminal or author checks; `--help`, `--version`,
+usage errors and `ptal skill` never read the config.
 
 `not_your_turn` is a hand-off by the side that doesn't hold the turn, or on
 a closed review. `missing_verdict` is a close without a verdict; only the TUI
@@ -231,8 +253,9 @@ the TUI runs. A failed write of the result to stdout (including `--help` and
 ## Bare `ptal <file>` and subcommand names
 
 `ptal <file>` opens the TUI. A first argument that is exactly `comments`,
-`add`, `resolve`, `reply`, `reopen`, `handoff`, `wait` or `help` is the subcommand; to open a file with one of those names,
-write `./comments`. With no arguments, `ptal` exits `2` and writes only to stderr: help on a
+`add`, `resolve`, `reply`, `reopen`, `handoff`, `wait`, `config` or `help` is
+the subcommand; to open a file with one of those names, write `./comments`.
+With no arguments, `ptal` exits `2` and writes only to stderr: help on a
 terminal, otherwise a JSON `usage` error whose message is the help. The
 `--json` flag is accepted with a file and has no effect on the TUI. Unlike
 the agent commands, the TUI takes its author from `$USER` only (never
@@ -247,7 +270,7 @@ the terminal is taken over.
   `--side`, and no `--as`, since it only reads.
 - **Only the human closes a review.** The CLI has no close command; the
   agent reads the verdict and note from `comments`.
-- **Navigation and quitting** are TUI-only; the agent has no cursor.
+- **Navigation, quitting and viewing settings** are TUI-free; the agent has no cursor and the TUI has no settings screen. The agent checks effective settings with `ptal config`.
 - **The TUI reads threads, adds threads on a line or a line range, replies,
   resolves and reopens.** Notes on resolve and reopen are CLI-only, and so is
   a note on reopening a review (`O` takes none); hand-offs and closes take a

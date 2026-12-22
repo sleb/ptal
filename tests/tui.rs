@@ -62,6 +62,17 @@ impl Sandbox {
         self.press(app, &keys)
     }
 
+    fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_ptal"));
+        cmd.args(args)
+            .env("PTAL_DATA_DIR", &self.data)
+            .env("PTAL_CONFIG", self._tmp.path().join("config.toml"))
+            .env_remove("PTAL_AUTHOR")
+            .env_remove("PTAL_ENTER")
+            .env_remove("NO_COLOR");
+        cmd
+    }
+
     fn open(&self) -> App {
         self.open_with(true)
     }
@@ -162,9 +173,8 @@ fn commenting_on_a_line_and_quitting_leaves_a_thread_for_the_cli() {
     assert_eq!(thread.comments[0].body, "hi");
 
     // The same facts on the real command's output.
-    let out = Command::new(env!("CARGO_BIN_EXE_ptal"))
-        .args(["comments", sb.file.to_str().unwrap()])
-        .env("PTAL_DATA_DIR", &sb.data)
+    let out = sb
+        .command(&["comments", sb.file.to_str().unwrap()])
         .output()
         .unwrap();
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -297,9 +307,8 @@ fn the_reviewed_file_is_not_modified_by_a_comment_round() {
 
 /// The comments command's JSON for the sandbox's file, via the real binary.
 fn cli_comments(sb: &Sandbox) -> serde_json::Value {
-    let out = Command::new(env!("CARGO_BIN_EXE_ptal"))
-        .args(["comments", sb.file.to_str().unwrap()])
-        .env("PTAL_DATA_DIR", &sb.data)
+    let out = sb
+        .command(&["comments", sb.file.to_str().unwrap()])
         .output()
         .unwrap();
     serde_json::from_slice(&out.stdout).unwrap()
@@ -659,11 +668,7 @@ fn a_second_round_with_the_agent_runs_end_to_end() {
     let file = sb.file.to_str().unwrap();
     // The agent's side: the real binary, as `claude`.
     let agent = |args: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_ptal"))
-            .args(args)
-            .env("PTAL_DATA_DIR", &sb.data)
-            .output()
-            .unwrap();
+        let out = sb.command(args).output().unwrap();
         assert!(
             out.status.success(),
             "{}",
@@ -1320,10 +1325,9 @@ fn a_hand_back_through_the_cli_flips_the_banner_on_refresh() {
     assert!(banner(&app).starts_with("agent's turn"), "{}", banner(&app));
     let bytes = fs::read(review_json(&sb)).unwrap();
 
-    let out = Command::new(env!("CARGO_BIN_EXE_ptal"))
-        .args(["handoff", sb.file.to_str().unwrap(), "--as", "claude"])
+    let out = sb
+        .command(&["handoff", sb.file.to_str().unwrap(), "--as", "claude"])
         .args(["--note", "Revised"])
-        .env("PTAL_DATA_DIR", &sb.data)
         .output()
         .unwrap();
     assert!(out.status.success());
@@ -1445,9 +1449,8 @@ fn the_tui_and_cli_processes_writing_at_once_lose_nothing() {
             let file = sb.file.to_str().unwrap();
             for n in 0..ROUNDS {
                 let body = format!("cli {n}");
-                let out = Command::new(env!("CARGO_BIN_EXE_ptal"))
-                    .args(["reply", file, "c1", &body, "--as", "claude"])
-                    .env("PTAL_DATA_DIR", &sb.data)
+                let out = sb
+                    .command(&["reply", file, "c1", &body, "--as", "claude"])
                     .output()
                     .unwrap();
                 assert!(
