@@ -430,3 +430,30 @@ fn help_version_usage_and_skill_do_not_read_the_config() {
     let skill = sb.run(&["skill"]);
     assert!(skill.status.success(), "{}", stderr(&skill));
 }
+
+#[test]
+fn an_invalid_enter_in_the_config_is_config_invalid() {
+    let sb = sandbox("one\n");
+    fs::write(&sb.config, "enter = \"bogus\"\n").unwrap();
+
+    for args in [&["comments", "FILE"][..], &["FILE"]] {
+        let out = sb.run(args);
+        assert_failure(&out, 1, "config_invalid");
+        let err = stderr(&out);
+        assert!(err.contains("enter"), "{err}");
+        assert!(err.contains(sb.config.to_str().unwrap()), "{err}");
+    }
+}
+
+#[test]
+fn an_invalid_ptal_enter_is_usage_before_the_terminal_check() {
+    let sb = sandbox("one\n");
+    let out = sb
+        .command(&[sb.file.to_str().unwrap()])
+        .env("PTAL_ENTER", "bogus")
+        .output()
+        .unwrap();
+
+    assert_failure(&out, 2, "usage");
+    assert!(stderr(&out).contains("PTAL_ENTER"), "{}", stderr(&out));
+}

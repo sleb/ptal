@@ -1,23 +1,28 @@
 # `config`
 
-**Role:** loads and validates the user config file (`src/config.rs`). It depends only on `error`, `serde` and `toml`: it never reads `std::env`, and never depends on `store`, `review`, `tui`, `cli` or ratatui. See [ARCHITECTURE.md](../../ARCHITECTURE.md) for the layering.
+**Role:** loads and validates the user config file and resolves effective settings with their sources (`src/config.rs`). It depends only on `error`, `serde` and `toml`: it never reads `std::env`, and never depends on `store`, `review`, `tui`, `cli` or ratatui. See [ARCHITECTURE.md](../../ARCHITECTURE.md) for the layering.
 
 ## Structure
-- `Facts` carries the process environment the config layer may read (`PTAL_CONFIG`, `XDG_CONFIG_HOME`, `HOME`). The CLI builds it through an injected lookup; the module itself never calls `std::env`.
+- `Facts` carries the process environment the config layer may read (`PTAL_CONFIG`, `XDG_CONFIG_HOME`, `HOME`, `PTAL_ENTER`). The CLI builds it through an injected lookup; the module itself never calls `std::env`.
 - `config_path(&Facts)` resolves `PTAL_CONFIG`, then `$XDG_CONFIG_HOME/ptal/config.toml`, then `$HOME/.config/ptal/config.toml`. Blank variables count as unset; no usable base means no path.
 - `load(&Facts)` reads and validates the file into `LoadedConfig` (`path`, `exists`, `FileConfig`).
-- `Error::ConfigInvalid` carries the file path, an optional dotted key and the reason.
+- `resolve(loaded, &Facts, Flags)` applies flag > environment > config file > default once into `Settings`; each setting is a `Sourced<T>` with its value and `Source` (`Flag`, `Env`, `File`, `Default`).
+- `Error::ConfigInvalid` carries the file path, an optional dotted key and the reason; `ResolveError` reports an invalid non-blank environment override.
 
 ## Invariants
 - A missing file is not an error: defaults apply and `exists` is false. An empty file is valid.
 - A present file is strict TOML: non-UTF-8, malformed syntax, unknown keys at any level and invalid values are all `ConfigInvalid`, naming the file and, where there is one, the dotted key.
 - Any other read error (for example a directory or unreadable path) is `Error::Io` naming the path.
 - The config path uses XDG on every platform, macOS included.
+- A blank environment override counts as unset and falls through to the next source. A non-blank invalid override is an error; a flag wins even over an invalid environment value.
 
 ## Contract
-- `config_path` and `load` take only injected facts and `std::fs`; nothing below `cli` reads the file or environment.
-- `LoadedConfig` exposes the resolved path, whether the file existed and the validated file values with defaults applied for absent keys.
+- `config_path`, `load` and `resolve` take only injected facts; nothing below `cli` reads the file or environment.
+- `Settings` exposes the resolved path, whether the file existed, and each effective setting with its source. The CLI passes values from it as plain arguments; `store`, `review` and `tui` never read config.
+- The only setting today is `enter` (`auto`, `save` or `newline`), with precedence `--enter` > `PTAL_ENTER` > file `enter` > `auto`.
 
 ## Tests
 - Unit tests in `src/config.rs` pin path precedence and blank handling, missing and empty files, valid values, malformed TOML, non-UTF-8, unknown keys, invalid values and read errors.
-- `tests/cli.rs` drives the built binary with `PTAL_CONFIG`: a broken config is `config_invalid` exit `1` from a CLI command and from the TUI entry point, while `--help`, `--version`, usage errors and `ptal skill` do not read it.
+- Resolver tests pin flag > environment > file > default with each source, blank environment fall-through, and invalid `PTAL_ENTER` as an environment error.
+- `tests/cli.rs` drives the built binary with `PTAL_CONFIG`: a broken config is `config_invalid` exit `1` from a CLI command and from the TUI entry point, while `--help`, `--version`, usage errors and `ptal skill` do not read it; invalid `PTAL_ENTER` is `usage` exit `2` before the terminal check.
+- `src/cli.rs` tests show a file `enter` value reaching the TUI's effective `EnterKeys` without a terminal.

@@ -57,7 +57,7 @@ The types, fields and variants are in rustdoc (`cargo doc --open`, start at `pta
 - A write's result comes back as an event carrying the one `View` the driver re-read. The app takes its lines, hash, threads, review and changes.
 - A re-read keeps you in place: the cursor, `top`, a selection's anchor and the search prompt's origin are mapped through an `anchor::Diff` of the old lines to the new, then clamped.
 - A re-read also keeps the panel on its thread by id, never touches a draft, and clears a close box's confirmation.
-- The driver's `load` returns the one `Reviews::view` before the terminal is touched. `open` builds the `App` from it, the resolved `EnterKeys`, and highlights only markdown, with color wanted.
+- The driver's `load` returns the one `Reviews::view` before the terminal is touched. `open` builds the `App` from it, the resolved `EnterKeys`, and highlights only markdown, with color wanted. The CLI resolves `--enter` / `PTAL_ENTER` / config `enter` / default to an `EnterPreference` and calls `tui::resolve_enter_keys`; `tui` never reads the config file.
 - `step(app, event, reviews, file, author)` is the only place effects are performed.
 - Each write goes through `review`, against `app.seen()` for new threads, hand-offs and closes. It is followed by one `view` re-read and comes back as an event.
 - A write refused with `FileChanged` re-reads at once and then reports the error, so the draft stays and the next save is made against what is now shown.

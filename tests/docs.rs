@@ -96,6 +96,7 @@ fn readme_and_interfaces_describe_the_enter_key_override() {
         for needle in [
             "`--enter",
             "PTAL_ENTER",
+            "`enter` in the config",
             "`shift+enter`",
             "`alt+enter`",
             "kitty",

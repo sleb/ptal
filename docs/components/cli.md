@@ -4,12 +4,13 @@
 
 ## Structure
 - The whole flow is `run(args, &Env, out, err) -> u8`.
-- The process facts are injected via `Env`: store, clock, ticker, `PTAL_AUTHOR`, `PTAL_ENTER` and TTY flags. Every path is therefore testable in-process, and `main` only fills `Env` from the real process.
+- The process facts are injected via `Env`: store, clock, ticker, `PTAL_AUTHOR`, `USER`, TTY/color flags and config facts (`PTAL_CONFIG`, `XDG_CONFIG_HOME`, `HOME`, `PTAL_ENTER`). Every path is therefore testable in-process, and `main` only fills `Env` from the real process.
 - The ticker comes from `Env.ticker`, the `T` of `Env<C, T>` (`SystemTicker` in `main`), so in-process tests never sleep.
+- After clap accepts the invocation, `run` loads and validates the config once for every command except `skill`, then resolves effective settings once with flag > env > file > default. A broken config fails with `config_invalid` before store, TTY, author or terminal checks; `--help`, `--version` and usage errors never read config.
 - `run` splits into `run_command` and `launch_tui`.
-- `launch_tui` refuses everything it can before the terminal is touched: no TTY on stdin and stdout (`not_a_terminal`), blank `$USER` (`missing_author`), an unknown `PTAL_ENTER` (`usage`), unreadable file.
+- `launch_tui` refuses everything it can before the terminal is touched: no TTY on stdin and stdout (`not_a_terminal`), blank `$USER` (`missing_author`), unreadable file.
 - The TUI's author is `$USER` (via `Env.user`), never `PTAL_AUTHOR`.
-- The comment-box enter preference is `--enter` (bare `ptal <FILE>` only), else `PTAL_ENTER`, else auto-detect; `launch_tui` resolves it to `EnterKeys` and passes them to `tui::open`.
+- The comment-box enter preference is `--enter` (bare `ptal <FILE>` only), else `PTAL_ENTER`, else file `enter`, else auto. `config::resolve` records the value and source; `launch_tui` converts it to `EnterPreference`, resolves it with `tui::resolve_enter_keys` and passes the `EnterKeys` to `tui::open`.
 
 ## Commands
 - `comments`, `add`, `resolve`, `reply`, `reopen`, `handoff`, `wait`, `skill`.

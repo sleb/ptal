@@ -95,8 +95,6 @@ pub struct Env<C: Clock, T: Ticker> {
     pub author_env: Option<String>,
     /// Value of `USER`, if set: who the TUI writes comments as.
     pub user: Option<String>,
-    /// Value of `PTAL_ENTER`, if set: the comment-box enter-key preference.
-    pub enter_env: Option<String>,
     /// Process facts the config component reads.
     pub config: config::Facts,
     /// Whether stdin is a terminal (the TUI reads keys from it).
@@ -317,8 +315,9 @@ Exit codes:
 
 Environment: PTAL_AUTHOR is the default --as name. Reviews are kept under
 PTAL_DATA_DIR, else $XDG_DATA_HOME/ptal, else ~/.local/share/ptal.
-PTAL_ENTER sets the comment-box enter key: auto, save or newline (forcing
-save needs bracketed paste for multi-line pastes).";
+PTAL_ENTER sets the comment-box enter key: auto, save or newline. --enter
+overrides PTAL_ENTER, which overrides `enter` in the config file; the default
+is auto. Forcing save needs bracketed paste for multi-line pastes.";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -337,7 +336,9 @@ struct Cli {
 
     /// How enter behaves in the comment box: auto, save or newline.
     ///
-    /// Forcing save needs bracketed paste for multi-line pastes.
+    /// Overrides PTAL_ENTER, which overrides `enter` in the config file; the
+    /// default is auto. Forcing save needs bracketed paste for multi-line
+    /// pastes.
     #[arg(long, value_enum, value_name = "MODE")]
     enter: Option<EnterArg>,
 
@@ -484,12 +485,22 @@ enum EnterArg {
     Newline,
 }
 
-impl From<EnterArg> for EnterPreference {
+impl From<EnterArg> for config::EnterSetting {
     fn from(enter: EnterArg) -> Self {
         match enter {
             EnterArg::Auto => Self::Auto,
             EnterArg::Save => Self::Save,
             EnterArg::Newline => Self::Newline,
+        }
+    }
+}
+
+impl From<config::EnterSetting> for EnterPreference {
+    fn from(enter: config::EnterSetting) -> Self {
+        match enter {
+            config::EnterSetting::Auto => Self::Auto,
+            config::EnterSetting::Save => Self::Save,
+            config::EnterSetting::Newline => Self::Newline,
         }
     }
 }
@@ -528,25 +539,6 @@ pub fn resolve_author(flag: Option<&str>, env: Option<&str>) -> Result<String, F
         .find(|a| !a.is_empty())
         .map(String::from)
         .ok_or(Failure::MissingAuthor)
-}
-
-/// The comment-box enter-key preference: `--enter`, else `PTAL_ENTER`, else
-/// auto-detect. Blank env counts as unset; an unknown value is `usage`.
-fn resolve_enter_preference(
-    flag: Option<EnterArg>,
-    env: Option<&str>,
-) -> Result<EnterPreference, Failure> {
-    if let Some(flag) = flag {
-        return Ok(flag.into());
-    }
-    let Some(value) = env.map(str::trim).filter(|value| !value.is_empty()) else {
-        return Ok(EnterPreference::Auto);
-    };
-    EnterPreference::parse(value).ok_or_else(|| {
-        Failure::Usage(format!(
-            "invalid PTAL_ENTER {value:?}: expected auto, save or newline"
-        ))
-    })
 }
 
 /// What a successful command has to say.
@@ -745,14 +737,30 @@ pub fn run<C: Clock, T: Ticker>(
         let failure = Failure::Usage("a FILE or a COMMAND is required; see --help".to_string());
         return report(&failure, env, json, err, None);
     }
-    if !matches!(cli.command, Some(Command::Skill))
-        && let Err(error) = config::load(&env.config)
-    {
-        return report(&Failure::Core(error), env, json, err, None);
-    }
+    let settings = if matches!(&cli.command, Some(Command::Skill)) {
+        None
+    } else {
+        let loaded = match config::load(&env.config) {
+            Ok(loaded) => loaded,
+            Err(error) => return report(&Failure::Core(error), env, json, err, None),
+        };
+        let flags = config::Flags {
+            enter: cli.enter.map(config::EnterSetting::from),
+        };
+        match config::resolve(loaded, &env.config, flags) {
+            Ok(settings) => Some(settings),
+            Err(error) => {
+                return report(&Failure::Usage(error.to_string()), env, json, err, None);
+            }
+        }
+    };
     let result = match (cli.command, cli.file) {
         (Some(command), _) => run_command(&command, env, out, json),
-        (None, Some(file)) => launch_tui(&file, cli.enter, env),
+        (None, Some(file)) => launch_tui(
+            &file,
+            settings.as_ref().expect("settings load for a file"),
+            env,
+        ),
         (None, None) => unreachable!("checked above"),
     };
     match result {
@@ -836,7 +844,7 @@ fn run_command<C: Clock, T: Ticker>(
 /// here, before the terminal is touched.
 fn launch_tui<C: Clock, T: Ticker>(
     file: &Path,
-    enter: Option<EnterArg>,
+    settings: &config::Settings,
     env: &Env<C, T>,
 ) -> Result<(), Failure> {
     if !(env.stdin_is_tty && env.stdout_is_tty) {
@@ -852,7 +860,7 @@ fn launch_tui<C: Clock, T: Ticker>(
         .reviews
         .as_ref()
         .ok_or(Failure::Core(Error::NoDataDir))?;
-    let preference = resolve_enter_preference(enter, env.enter_env.as_deref())?;
+    let preference = EnterPreference::from(settings.enter.value);
     let view = tui::load(reviews, file)?;
     let size = tui::terminal_size().map_err(Failure::Terminal)?;
     let enter_keys = tui::resolve_enter_keys(preference);
@@ -971,7 +979,6 @@ pub fn main() -> ExitCode {
             .map(|store| Reviews::with_clock(store, SystemClock)),
         author_env: std::env::var("PTAL_AUTHOR").ok(),
         user: std::env::var("USER").ok(),
-        enter_env: std::env::var("PTAL_ENTER").ok(),
         config: config::Facts::from_lookup(|key| std::env::var(key).ok()),
         stdin_is_tty: io::stdin().is_terminal(),
         stdout_is_tty,
@@ -1203,7 +1210,6 @@ mod tests {
                 reviews: Some(Reviews::with_clock(Store::new(&self.data), clock)),
                 author_env: author.map(String::from),
                 user: Some("scott".into()),
-                enter_env: None,
                 config: config::Facts::default(),
                 stdin_is_tty: tty,
                 stdout_is_tty: tty,
@@ -1466,43 +1472,6 @@ mod tests {
     }
 
     #[test]
-    fn enter_preference_is_flag_then_env_then_auto() {
-        use EnterPreference::{Auto, Newline, Save};
-
-        assert_eq!(
-            resolve_enter_preference(Some(EnterArg::Newline), Some("bogus")).unwrap(),
-            Newline,
-            "the flag wins even over an invalid env"
-        );
-        assert_eq!(
-            resolve_enter_preference(Some(EnterArg::Save), Some("newline")).unwrap(),
-            Save
-        );
-        assert_eq!(
-            resolve_enter_preference(None, Some(" save ")).unwrap(),
-            Save
-        );
-        assert_eq!(
-            resolve_enter_preference(None, Some("newline")).unwrap(),
-            Newline
-        );
-        assert_eq!(resolve_enter_preference(None, Some("auto")).unwrap(), Auto);
-        for blank in [None, Some(""), Some("  ")] {
-            assert_eq!(
-                resolve_enter_preference(None, blank).unwrap(),
-                Auto,
-                "{blank:?}"
-            );
-        }
-        let error = resolve_enter_preference(None, Some("bogus")).unwrap_err();
-        assert!(matches!(error, Failure::Usage(_)), "{error:?}");
-        let message = error.to_string();
-        for needle in ["PTAL_ENTER", "bogus", "auto", "save", "newline"] {
-            assert!(message.contains(needle), "{needle}: {message}");
-        }
-    }
-
-    #[test]
     fn enter_flag_accepts_its_values_and_rejects_bad_ones() {
         let fx = fixture("one\n");
 
@@ -1523,7 +1492,10 @@ mod tests {
     fn the_tui_rejects_an_invalid_ptal_enter_before_touching_the_terminal() {
         let fx = fixture("one\n");
         let env = Env {
-            enter_env: Some("bogus".into()),
+            config: config::Facts {
+                ptal_enter: Some("bogus".into()),
+                ..config::Facts::default()
+            },
             stderr_is_tty: false,
             ..fx.env(None, true)
         };
@@ -1534,6 +1506,72 @@ mod tests {
         assert_eq!(out.stdout, "");
         assert_eq!(out.error_code(), "usage");
         assert!(out.stderr.contains("PTAL_ENTER"), "{}", out.stderr);
+    }
+
+    #[test]
+    fn config_enter_reaches_the_tui_enter_keys_without_a_terminal() {
+        use config::{EnterSetting, Source};
+
+        let fx = fixture("one\n");
+        let path = fx._tmp.path().join("config.toml");
+        for (value, setting, keys) in [
+            ("save", EnterSetting::Save, crate::tui::EnterKeys::Save),
+            (
+                "newline",
+                EnterSetting::Newline,
+                crate::tui::EnterKeys::Newline,
+            ),
+        ] {
+            fs::write(&path, format!("enter = \"{value}\"\n")).unwrap();
+            let facts = config::Facts {
+                ptal_config: Some(path.to_string_lossy().into_owned()),
+                ..config::Facts::default()
+            };
+            let settings = config::resolve(
+                config::load(&facts).unwrap(),
+                &facts,
+                config::Flags::default(),
+            )
+            .unwrap();
+            assert_eq!(settings.enter.value, setting);
+            assert_eq!(settings.enter.source, Source::File);
+
+            let preference: EnterPreference = settings.enter.value.into();
+            assert_eq!(crate::tui::resolve_enter_keys(preference), keys, "{value}");
+        }
+    }
+
+    #[test]
+    fn enter_arg_maps_to_the_config_setting() {
+        for (arg, expected) in [
+            (EnterArg::Auto, config::EnterSetting::Auto),
+            (EnterArg::Save, config::EnterSetting::Save),
+            (EnterArg::Newline, config::EnterSetting::Newline),
+        ] {
+            assert_eq!(config::EnterSetting::from(arg), expected);
+        }
+    }
+
+    #[test]
+    fn an_invalid_config_enter_is_config_invalid_before_the_terminal() {
+        let fx = fixture("one\n");
+        let path = fx._tmp.path().join("config.toml");
+        fs::write(&path, "enter = \"bogus\"\n").unwrap();
+        let env = Env {
+            config: config::Facts {
+                ptal_config: Some(path.to_string_lossy().into_owned()),
+                ..config::Facts::default()
+            },
+            stdin_is_tty: false,
+            stderr_is_tty: false,
+            ..fx.env(None, false)
+        };
+
+        let out = fx.run_with(&["FILE"], &env);
+
+        assert_eq!(out.code, 1);
+        assert_eq!(out.error_code(), "config_invalid");
+        assert!(out.stderr.contains("enter"), "{}", out.stderr);
     }
 
     #[test]
@@ -2255,6 +2293,9 @@ c2  open  outdated  lines 3-4
             "PTAL_ENTER",
             "XDG_DATA_HOME",
             "~/.local/share/ptal",
+            "`enter`",
+            "config",
+            "--enter",
         ] {
             assert!(paragraph.contains(needle), "{needle}: {paragraph}");
         }

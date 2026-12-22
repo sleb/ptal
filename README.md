@@ -163,7 +163,7 @@ Help and review overlays:
 
 ### Comments and threads
 
-- On a terminal that reports modified enter (the kitty keyboard protocol), ptal enables it: `enter` saves and `shift+enter` / `alt+enter` starts a new line. On other terminals `enter` starts a new line and `ctrl+s` saves. `ctrl+s` always saves. Choose with `--enter auto|save|newline` or `PTAL_ENTER`; forcing `save` on a terminal that cannot report modified enter makes `enter` save and modified enter arrive as `enter`. Multi-line pastes need bracketed paste: without it a pasted newline is an `enter`, so forced `save` can save the first line and leave the rest as Normal-mode keys.
+- On a terminal that reports modified enter (the kitty keyboard protocol), ptal enables it: `enter` saves and `shift+enter` / `alt+enter` starts a new line. On other terminals `enter` starts a new line and `ctrl+s` saves. `ctrl+s` always saves. Choose with `--enter auto|save|newline`, `PTAL_ENTER`, or `enter` in the config file (precedence: flag, env, config, default `auto`); forcing `save` on a terminal that cannot report modified enter makes `enter` save and modified enter arrive as `enter`. Multi-line pastes need bracketed paste: without it a pasted newline is an `enter`, so forced `save` can save the first line and leave the rest as Normal-mode keys.
 - A comment can span several paragraphs: start a new line with
   `shift+enter` / `alt+enter` (or `enter` where modified enter is not
   reported), and save with `ctrl+s` (or `enter` where it is). Leading blank

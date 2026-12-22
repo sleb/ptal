@@ -88,8 +88,9 @@ Every box follows the same enter keys. Where the terminal reports modified
 enter (the kitty keyboard protocol, enabled by ptal when detected), plain
 `enter` saves and `shift+enter` / `alt+enter` start a new line; `ctrl+enter` is
 unbound. Otherwise (the auto fallback, or `newline`) `enter` starts a new line,
-as before. `ctrl+s` always saves. `--enter auto|save|newline` and `PTAL_ENTER`
-override detection: `save` skips the query and pushes the protocol best-effort
+as before. `ctrl+s` always saves. `--enter auto|save|newline`, `PTAL_ENTER` and
+`enter` in the config file override detection, in that precedence (default
+`auto`): `save` skips the query and pushes the protocol best-effort
 (on a terminal that cannot report modified enter, modified enter arrives as
 `enter`), `newline` skips it, and `auto` queries the terminal. Multi-line
 pastes need the terminal's bracketed paste: without it a pasted newline is an
