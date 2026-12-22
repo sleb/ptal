@@ -313,7 +313,8 @@ Exit codes:
 
 Environment: PTAL_AUTHOR is the default --as name. Reviews are kept under
 PTAL_DATA_DIR, else $XDG_DATA_HOME/ptal, else ~/.local/share/ptal.
-PTAL_ENTER sets the comment-box enter key: auto, save or newline.";
+PTAL_ENTER sets the comment-box enter key: auto, save or newline (forcing
+save needs bracketed paste for multi-line pastes).";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -331,6 +332,8 @@ struct Cli {
     json: bool,
 
     /// How enter behaves in the comment box: auto, save or newline.
+    ///
+    /// Forcing save needs bracketed paste for multi-line pastes.
     #[arg(long, value_enum, value_name = "MODE")]
     enter: Option<EnterArg>,
 

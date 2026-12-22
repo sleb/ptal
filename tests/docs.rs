@@ -99,6 +99,7 @@ fn readme_and_interfaces_describe_the_enter_key_override() {
             "`shift+enter`",
             "`alt+enter`",
             "kitty",
+            "bracketed paste",
         ] {
             assert!(text.contains(needle), "{doc} lacks {needle:?}");
         }

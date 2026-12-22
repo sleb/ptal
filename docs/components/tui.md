@@ -62,7 +62,7 @@ The types, fields and variants are in rustdoc (`cargo doc --open`, start at `pta
 - Each write goes through `review`, against `app.seen()` for new threads, hand-offs and closes. It is followed by one `view` re-read and comes back as an event.
 - A write refused with `FileChanged` re-reads at once and then reports the error, so the draft stays and the next save is made against what is now shown.
 - `run` draws, polls events until the next check is due (`POLL_INTERVAL` after the last), and `step`s an event if one came. It redraws only after something that changed the screen.
-- Setup turns on raw mode, the alternate screen and bracketed paste (best-effort), so a paste is one `Event::Paste`, not keys; when `App::enter_keys` is `Save`, it also pushes the kitty keyboard protocol's disambiguating flag best-effort, and restore pops it first.
+- Setup turns on raw mode, the alternate screen and bracketed paste (best-effort), so a paste is one `Event::Paste`, not keys; when `App::enter_keys` is `Save`, it also pushes the kitty keyboard protocol's disambiguating flag best-effort, and restore pops it first. Without bracketed paste a multi-line paste arrives as keys, so a pasted newline saves in `Save` mode; forced `save` documents that limit.
 
 ## Live refresh
 - `refresh` takes `Reviews::stamp`. Only when that differs from the last one does it run a full `view` and send `Refreshed`.
