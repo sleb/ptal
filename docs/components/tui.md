@@ -47,6 +47,7 @@ The types, fields and variants are in rustdoc (`cargo doc --open`, start at `pta
 - Scroll intent is read once (`Scroll::of`); each mode maps it to its own move. `]`/`[` and `}`/`{` share one `nearest` helper.
 - A thread covers its range as `view` maps it to the file as last re-read, whatever its state. The gutter marker is the strongest over its threads: waiting, open, resolved.
 - A hand-off or close box saves even when blank; a comment does not.
+- In every comment box, `enter` follows `App::enter_keys`: in `EnterKeys::Newline` (the default) it starts a new line and `ctrl+s` saves; in `EnterKeys::Save`, plain `enter` saves, `shift+enter` and `alt+enter` start a new line, and `ctrl+enter` is unbound. `ctrl+s` always saves.
 - A close with no verdict is still sent, so the core's `MissingVerdict` is the one rule.
 - The TUI never checks the turn itself: its state can be a refresh behind, so the core decides and a refusal shows like any failed write.
 - Submodules each add an `impl App` block and their own tests: `state`, `layout`, `normal`, `find`, `threads`, `input`, `overlay`. Fixtures shared across `tui` modules are in `tui::test_support`.

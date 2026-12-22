@@ -18,6 +18,14 @@ pub(super) fn press(code: KeyCode) -> Event {
     Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
 }
 
+pub(super) fn press_with(code: KeyCode, mods: KeyModifiers) -> Event {
+    Event::Key(KeyEvent::new(code, mods))
+}
+
+pub(super) fn enter_with(mods: KeyModifiers) -> Event {
+    press_with(KeyCode::Enter, mods)
+}
+
 pub(super) fn ch(c: char) -> Event {
     press(KeyCode::Char(c))
 }

@@ -13,6 +13,7 @@
 
 pub mod app;
 pub mod draft;
+pub use app::EnterKeys;
 pub mod highlight;
 pub mod keys;
 pub mod panel;

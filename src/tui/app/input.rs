@@ -6,7 +6,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use crate::anchor::line_number;
 use crate::model::Verdict;
 
-use super::{App, Effect, Mode, Mods, Target};
+use super::{App, Effect, EnterKeys, Mode, Mods, Target};
 
 /// What a save stores of `draft`: the text less trailing whitespace and
 /// less leading blank lines, keeping the indent of its first line of text.
@@ -19,16 +19,23 @@ fn saved_body(draft: &str) -> &str {
 
 /// A key in the comment box: `ctrl+s` (either case, as some terminals
 /// report it with shift or caps lock) saves, as [`save_box`] decides; `tab`
-/// picks a close's verdict; `enter` starts a new line; the rest edit the
-/// draft. `esc` or `ctrl+c` returns to where the box came from: at once for
-/// a blank draft, else on a second press, any other key in between keeping
-/// the draft (and cancelling a pending confirmation). AltGr characters are
-/// inserted as text (see [`Mods`]).
+/// picks a close's verdict; `enter` saves when the terminal reports modified
+/// enter ([`EnterKeys::Save`]), with `shift+enter` and `alt+enter` starting
+/// a new line, and starts a new line otherwise; the rest edit the draft.
+/// `esc` or `ctrl+c` returns to where the box came from: at once for a blank
+/// draft, else on a second press, any other key in between keeping the draft
+/// (and cancelling a pending confirmation). AltGr characters are inserted as
+/// text (see [`Mods`]).
 pub(super) fn input_key(app: &mut App, key: KeyEvent) -> Option<Effect> {
-    let ctrl = Mods::of(key).ctrl();
+    let enter_keys = app.enter_keys();
+    let mods = Mods::of(key);
+    let (ctrl, shift, alt) = (mods.ctrl(), mods.shift(), mods.alt());
     let save = ctrl && matches!(key.code, KeyCode::Char('s' | 'S'));
+    let enter_saves =
+        enter_keys == EnterKeys::Save && key.code == KeyCode::Enter && !ctrl && !shift && !alt;
+    let saving = save || enter_saves;
     // Only a save needs these; computed before the mode is borrowed.
-    let (selection, open_threads) = if save {
+    let (selection, open_threads) = if saving {
         (app.selection(), app.open_threads())
     } else {
         ((0, 0), 0)
@@ -45,7 +52,7 @@ pub(super) fn input_key(app: &mut App, key: KeyEvent) -> Option<Effect> {
     };
     // Any key but a save cancels a pending confirmation, `esc` included.
     if let Target::Close { confirm_asked, .. } = target
-        && !save
+        && !saving
     {
         *confirm_asked = false;
     }
@@ -60,7 +67,7 @@ pub(super) fn input_key(app: &mut App, key: KeyEvent) -> Option<Effect> {
     }
     *discard_asked = false;
     match key.code {
-        _ if save => return save_box(draft.text(), target, selection, open_threads),
+        _ if saving => return save_box(draft.text(), target, selection, open_threads),
         KeyCode::Tab => {
             if let Target::Close { verdict, .. } = target {
                 *verdict = Some(match verdict {
@@ -70,7 +77,10 @@ pub(super) fn input_key(app: &mut App, key: KeyEvent) -> Option<Effect> {
             }
         }
         KeyCode::Char(c) if !ctrl => draft.insert(c),
-        KeyCode::Enter => draft.newline(),
+        KeyCode::Enter if enter_keys == EnterKeys::Newline => draft.newline(),
+        KeyCode::Enter if ctrl => {}
+        KeyCode::Enter if shift || alt => draft.newline(),
+        KeyCode::Enter => {}
         KeyCode::Backspace => draft.backspace(),
         KeyCode::Delete => draft.delete(),
         KeyCode::Left => draft.left(),
@@ -496,6 +506,171 @@ mod tests {
         typed(&mut a, "b");
 
         assert_eq!(draft(&a), ("a\nb", 3));
+    }
+
+    #[test]
+    fn legacy_enter_stays_a_newline_with_shift_or_alt_and_ctrl_s_saves() {
+        let mut a = input_app();
+        typed(&mut a, "a");
+        send(
+            &mut a,
+            [
+                enter_with(KeyModifiers::SHIFT),
+                enter_with(KeyModifiers::ALT),
+            ],
+        );
+        typed(&mut a, "b");
+
+        assert_eq!(draft(&a), ("a\n\nb", 4));
+        assert_eq!(
+            update(&mut a, ctrl('s')),
+            Some(Effect::Add {
+                start: 3,
+                end: 3,
+                body: "a\n\nb".into()
+            })
+        );
+    }
+
+    #[test]
+    fn enhanced_enter_saves_the_comment() {
+        let mut a = input_app().with_enter_keys(EnterKeys::Save);
+        typed(&mut a, "why?");
+
+        assert_eq!(
+            update(&mut a, press(KeyCode::Enter)),
+            Some(Effect::Add {
+                start: 3,
+                end: 3,
+                body: "why?".into()
+            })
+        );
+        assert_eq!(draft(&a), ("why?", 4), "the draft is untouched");
+    }
+
+    #[test]
+    fn enhanced_enter_on_a_blank_comment_stays_in_the_box() {
+        let mut a = input_app().with_enter_keys(EnterKeys::Save);
+        typed(&mut a, "  ");
+
+        assert_eq!(update(&mut a, press(KeyCode::Enter)), None);
+
+        assert_eq!(draft(&a), ("  ", 2));
+        assert!(matches!(a.mode, Mode::Input { .. }));
+    }
+
+    #[test]
+    fn enhanced_shift_enter_and_alt_enter_insert_newlines() {
+        let mut a = input_app().with_enter_keys(EnterKeys::Save);
+        typed(&mut a, "a");
+        send(
+            &mut a,
+            [
+                enter_with(KeyModifiers::SHIFT),
+                enter_with(KeyModifiers::ALT),
+                enter_with(KeyModifiers::SHIFT | KeyModifiers::ALT),
+            ],
+        );
+        typed(&mut a, "b");
+
+        assert_eq!(draft(&a), ("a\n\n\nb", 5));
+    }
+
+    #[test]
+    fn enhanced_ctrl_enter_is_unbound() {
+        let mut a = input_app().with_enter_keys(EnterKeys::Save);
+        typed(&mut a, "a");
+
+        for mods in [
+            KeyModifiers::CONTROL,
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+        ] {
+            assert_eq!(update(&mut a, enter_with(mods)), None, "{mods:?}");
+        }
+
+        assert_eq!(draft(&a), ("a", 1));
+        assert!(matches!(a.mode, Mode::Input { .. }));
+    }
+
+    #[test]
+    fn enhanced_enter_saves_in_every_box() {
+        let mut one = input_app().with_enter_keys(EnterKeys::Save);
+        typed(&mut one, "a");
+        assert_eq!(
+            update(&mut one, press(KeyCode::Enter)),
+            Some(Effect::Add {
+                start: 3,
+                end: 3,
+                body: "a".into()
+            })
+        );
+
+        let mut range = visual_at(10, 12, 3).with_enter_keys(EnterKeys::Save);
+        send(&mut range, [ch('j'), press(KeyCode::Enter)]);
+        typed(&mut range, "a");
+        assert_eq!(
+            update(&mut range, press(KeyCode::Enter)),
+            Some(Effect::Add {
+                start: 4,
+                end: 5,
+                body: "a".into()
+            })
+        );
+
+        let mut reply = two_threads_panel().with_enter_keys(EnterKeys::Save);
+        send(&mut reply, [ch('r')]);
+        typed(&mut reply, "a");
+        assert_eq!(
+            update(&mut reply, press(KeyCode::Enter)),
+            Some(Effect::Reply {
+                id: "c2".into(),
+                body: "a".into()
+            })
+        );
+
+        let mut handoff = app(5, 10).with_enter_keys(EnterKeys::Save);
+        send(&mut handoff, [shift('H')]);
+        typed(&mut handoff, "a");
+        assert_eq!(
+            update(&mut handoff, press(KeyCode::Enter)),
+            Some(Effect::HandOff {
+                note: Some("a".into())
+            })
+        );
+
+        let mut close = app(5, 10).with_enter_keys(EnterKeys::Save);
+        send(&mut close, [shift('C'), press(KeyCode::Tab)]);
+        typed(&mut close, "a");
+        assert_eq!(
+            update(&mut close, press(KeyCode::Enter)),
+            Some(Effect::Close {
+                verdict: Some(Verdict::Approved),
+                note: Some("a".into())
+            })
+        );
+    }
+
+    #[test]
+    fn enhanced_enter_asks_to_confirm_closing_with_open_threads() {
+        let mut a = with_an_open_thread().with_enter_keys(EnterKeys::Save);
+        send(&mut a, [shift('C'), press(KeyCode::Tab)]);
+        typed(&mut a, "x");
+
+        assert_eq!(update(&mut a, press(KeyCode::Enter)), None);
+        assert!(matches!(
+            target(&a),
+            Target::Close {
+                confirm_asked: true,
+                ..
+            }
+        ));
+        assert_eq!(
+            update(&mut a, press(KeyCode::Enter)),
+            Some(Effect::Close {
+                verdict: Some(Verdict::Approved),
+                note: Some("x".into())
+            })
+        );
     }
 
     #[test]
