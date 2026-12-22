@@ -35,6 +35,7 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, EnableBracketedPaste, Event as TermEvent,
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{
@@ -81,31 +82,44 @@ pub fn terminal_size() -> io::Result<(u16, u16)> {
 }
 
 /// Put the terminal into TUI mode: raw input on the alternate screen, with
-/// bracketed paste so a paste arrives as one [`TermEvent::Paste`].
-fn enter_terminal() -> io::Result<()> {
+/// bracketed paste so a paste arrives as one [`TermEvent::Paste`], and the
+/// kitty keyboard protocol when `enhanced` says modified keys are needed.
+fn enter_terminal(enhanced: bool) -> io::Result<()> {
     enable_raw_mode()?;
-    enter_screen(&mut io::stdout())
+    enter_screen(&mut io::stdout(), enhanced)
 }
 
 /// The escape sequences of [`enter_terminal`]: switch to the alternate
-/// screen and turn bracketed paste on. Bracketed paste is best-effort: a
-/// terminal without it still runs, and a paste there arrives as keys.
-fn enter_screen(out: &mut impl Write) -> io::Result<()> {
+/// screen, turn bracketed paste on and, when `enhanced`, ask for the kitty
+/// keyboard protocol's disambiguated keys. Bracketed paste and keyboard
+/// enhancement are best-effort: a terminal without either still runs, and
+/// legacy keys still work.
+fn enter_screen(out: &mut impl Write, enhanced: bool) -> io::Result<()> {
     execute!(out, EnterAlternateScreen)?;
     let _ = execute!(out, EnableBracketedPaste);
+    if enhanced {
+        let _ = execute!(
+            out,
+            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+        );
+    }
     Ok(())
 }
 
 /// Undo [`enter_terminal`]. Idempotent and infallible: it runs from `Drop`
 /// and from the panic hook, where there is nobody to report to.
-fn restore_terminal() {
-    leave_screen(&mut io::stdout());
+fn restore_terminal(enhanced: bool) {
+    leave_screen(&mut io::stdout(), enhanced);
     let _ = disable_raw_mode();
 }
 
-/// Undo [`enter_screen`], in reverse: bracketed paste off, then back to the
-/// normal screen. Each step is tried even if the one before failed.
-fn leave_screen(out: &mut impl Write) {
+/// Undo [`enter_screen`], in reverse: pop keyboard enhancement flags if
+/// they were pushed, bracketed paste off, then back to the normal screen.
+/// Each step is tried even if the one before failed.
+fn leave_screen(out: &mut impl Write, enhanced: bool) {
+    if enhanced {
+        let _ = execute!(out, PopKeyboardEnhancementFlags);
+    }
     let _ = execute!(out, DisableBracketedPaste);
     let _ = execute!(out, LeaveAlternateScreen);
 }
@@ -165,8 +179,12 @@ pub fn run<C: Clock>(
     file: &Path,
     author: &str,
 ) -> io::Result<()> {
-    install_restore_hook(restore_terminal);
-    let _session = TerminalSession::new(enter_terminal, restore_terminal)?;
+    let enhanced = app.enter_keys() == EnterKeys::Save;
+    install_restore_hook(move || restore_terminal(enhanced));
+    let _session = TerminalSession::new(
+        || enter_terminal(enhanced),
+        move || restore_terminal(enhanced),
+    )?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     let mut watch = Watch::default();
     let mut next_check = Instant::now();
@@ -446,10 +464,22 @@ mod tests {
     fn entering_the_screen_switches_to_the_alternate_screen_and_bracketed_paste() {
         let mut out = Vec::new();
 
-        enter_screen(&mut out).unwrap();
+        enter_screen(&mut out, false).unwrap();
 
         assert!(find(&out, b"\x1b[?1049h").is_some(), "{out:?}");
         assert!(find(&out, b"\x1b[?2004h").is_some(), "{out:?}");
+        assert!(find(&out, b"\x1b[>1u").is_none(), "{out:?}");
+    }
+
+    #[test]
+    fn entering_the_screen_with_enhanced_keys_pushes_disambiguate_flags() {
+        let mut out = Vec::new();
+
+        enter_screen(&mut out, true).unwrap();
+
+        assert!(find(&out, b"\x1b[?1049h").is_some(), "{out:?}");
+        assert!(find(&out, b"\x1b[?2004h").is_some(), "{out:?}");
+        assert!(find(&out, b"\x1b[>1u").is_some(), "{out:?}");
     }
 
     /// A terminal that takes everything but the bracketed-paste sequences.
@@ -474,19 +504,34 @@ mod tests {
     fn a_terminal_without_bracketed_paste_still_gets_the_alternate_screen() {
         let mut out = NoPaste::default();
 
-        enter_screen(&mut out).unwrap();
+        enter_screen(&mut out, true).unwrap();
 
         assert!(find(&out.0, b"\x1b[?1049h").is_some(), "{:?}", out.0);
+        assert!(find(&out.0, b"\x1b[>1u").is_some(), "{:?}", out.0);
     }
 
     #[test]
     fn leaving_the_screen_turns_bracketed_paste_off_before_the_alternate_screen() {
         let mut out = Vec::new();
 
-        leave_screen(&mut out);
+        leave_screen(&mut out, false);
 
         let paste = find(&out, b"\x1b[?2004l").expect("bracketed paste off");
         let screen = find(&out, b"\x1b[?1049l").expect("alternate screen left");
+        assert!(paste < screen, "{out:?}");
+        assert!(find(&out, b"\x1b[<1u").is_none(), "{out:?}");
+    }
+
+    #[test]
+    fn leaving_the_screen_with_enhanced_keys_pops_before_paste_and_the_screen() {
+        let mut out = Vec::new();
+
+        leave_screen(&mut out, true);
+
+        let pop = find(&out, b"\x1b[<1u").expect("enhanced keys popped");
+        let paste = find(&out, b"\x1b[?2004l").expect("bracketed paste off");
+        let screen = find(&out, b"\x1b[?1049l").expect("alternate screen left");
+        assert!(pop < paste, "{out:?}");
         assert!(paste < screen, "{out:?}");
     }
 

@@ -62,7 +62,7 @@ The types, fields and variants are in rustdoc (`cargo doc --open`, start at `pta
 - Each write goes through `review`, against `app.seen()` for new threads, hand-offs and closes. It is followed by one `view` re-read and comes back as an event.
 - A write refused with `FileChanged` re-reads at once and then reports the error, so the draft stays and the next save is made against what is now shown.
 - `run` draws, polls events until the next check is due (`POLL_INTERVAL` after the last), and `step`s an event if one came. It redraws only after something that changed the screen.
-- Setup turns on raw mode, the alternate screen and bracketed paste (best-effort), so a paste is one `Event::Paste`, not keys.
+- Setup turns on raw mode, the alternate screen and bracketed paste (best-effort), so a paste is one `Event::Paste`, not keys; when `App::enter_keys` is `Save`, it also pushes the kitty keyboard protocol's disambiguating flag best-effort, and restore pops it first.
 
 ## Live refresh
 - `refresh` takes `Reviews::stamp`. Only when that differs from the last one does it run a full `view` and send `Refreshed`.
@@ -87,7 +87,7 @@ The types, fields and variants are in rustdoc (`cargo doc --open`, start at `pta
 - `top` never leaves blank rows below the last line while earlier lines could fill them. The panel never moves the cursor.
 - In `Input`, after every event (resizes included) the draft's `scroll` shows its cursor row and leaves no blank rows below the text.
 - A failed write keeps the draft and mode and shows the error (in `Input`, on the box's bottom border; elsewhere in the footer). Nothing is lost silently.
-- The terminal is restored on every exit path: raw mode, the alternate screen and bracketed paste are undone in the reverse of setup, each step tried even if one fails.
+- The terminal is restored on every exit path: keyboard enhancement flags (when pushed), bracketed paste, the alternate screen and raw mode are undone in the reverse of setup, each step tried even if one fails.
 - `TerminalSession` restores on drop (normal return, `?`, unwinding), and a chained panic hook restores before the panic message prints. `SIGTERM`/`SIGHUP` skip both and are not handled.
 - Display only; never mutates the reviewed file.
 - A new thread, hand-off or close is written against the content on screen (`App::seen`), so a hand-off or close records what the human was shown as their last look, and a thread lands on the lines they saw.
