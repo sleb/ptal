@@ -204,7 +204,7 @@ pub fn config_path(facts: &Facts) -> Option<PathBuf> {
     }
     if let Some(xdg) = non_blank(facts.xdg_config_home.as_deref()) {
         let xdg = Path::new(xdg);
-        if xdg.is_absolute() {
+        if xdg.has_root() {
             return Some(xdg.join("ptal").join("config.toml"));
         }
     }

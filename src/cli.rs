@@ -795,48 +795,48 @@ enum Action<'a> {
 /// see `skill` or `config`.
 enum DataCommand<'a> {
     Comments {
-        file: &'a PathBuf,
+        file: &'a Path,
         all: bool,
     },
     Add {
-        file: &'a PathBuf,
+        file: &'a Path,
         lines: (u32, u32),
         body: &'a str,
         author: Option<&'a str>,
     },
     Resolve {
-        file: &'a PathBuf,
+        file: &'a Path,
         id: &'a str,
         author: Option<&'a str>,
         note: Option<&'a str>,
     },
     Reply {
-        file: &'a PathBuf,
+        file: &'a Path,
         id: &'a str,
         body: &'a str,
         author: Option<&'a str>,
     },
     Reopen {
-        file: &'a PathBuf,
+        file: &'a Path,
         id: Option<&'a str>,
         author: Option<&'a str>,
         note: Option<&'a str>,
         side: Option<SideArg>,
     },
     Handoff {
-        file: &'a PathBuf,
+        file: &'a Path,
         author: Option<&'a str>,
         side: SideArg,
         note: Option<&'a str>,
     },
     Wait {
-        file: &'a PathBuf,
+        file: &'a Path,
         timeout: Option<u64>,
     },
 }
 
-impl DataCommand<'_> {
-    fn file(&self) -> &PathBuf {
+impl<'a> DataCommand<'a> {
+    fn file(&self) -> &'a Path {
         match self {
             Self::Comments { file, .. }
             | Self::Add { file, .. }
@@ -853,14 +853,17 @@ fn classify(command: &Command) -> Action<'_> {
     match command {
         Command::Skill => Action::Skill,
         Command::Config => Action::Config,
-        Command::Comments { file, all } => Action::Data(DataCommand::Comments { file, all: *all }),
+        Command::Comments { file, all } => Action::Data(DataCommand::Comments {
+            file: file.as_path(),
+            all: *all,
+        }),
         Command::Add {
             file,
             lines,
             body,
             author,
         } => Action::Data(DataCommand::Add {
-            file,
+            file: file.as_path(),
             lines: *lines,
             body,
             author: author.as_deref(),
@@ -871,7 +874,7 @@ fn classify(command: &Command) -> Action<'_> {
             author,
             note,
         } => Action::Data(DataCommand::Resolve {
-            file,
+            file: file.as_path(),
             id,
             author: author.as_deref(),
             note: note.as_deref(),
@@ -882,7 +885,7 @@ fn classify(command: &Command) -> Action<'_> {
             body,
             author,
         } => Action::Data(DataCommand::Reply {
-            file,
+            file: file.as_path(),
             id,
             body,
             author: author.as_deref(),
@@ -894,7 +897,7 @@ fn classify(command: &Command) -> Action<'_> {
             note,
             side,
         } => Action::Data(DataCommand::Reopen {
-            file,
+            file: file.as_path(),
             id: id.as_deref(),
             author: author.as_deref(),
             note: note.as_deref(),
@@ -906,13 +909,13 @@ fn classify(command: &Command) -> Action<'_> {
             side,
             note,
         } => Action::Data(DataCommand::Handoff {
-            file,
+            file: file.as_path(),
             author: author.as_deref(),
             side: *side,
             note: note.as_deref(),
         }),
         Command::Wait { file, timeout } => Action::Data(DataCommand::Wait {
-            file,
+            file: file.as_path(),
             timeout: *timeout,
         }),
     }
@@ -1017,9 +1020,9 @@ fn run_command<C: Clock, T: Ticker>(
     out: &mut dyn Write,
     json: bool,
 ) -> Result<(), Failure> {
-    let file = command.file().clone();
+    let file = command.file();
     let output = dispatch(command, env)?;
-    emit_output(&output, Some(file.as_path()), env, out, json)
+    emit_output(&output, Some(file), env, out, json)
 }
 
 /// Render an already-computed output to `out`.

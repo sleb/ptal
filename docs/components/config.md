@@ -14,7 +14,7 @@
 - A missing file is not an error: defaults apply and `exists` is false. An empty file is valid.
 - A present file is strict TOML: non-UTF-8, malformed syntax, unknown keys at any level and invalid values are all `ConfigInvalid`, naming the file and, where there is one, the dotted key.
 - Any other read error (for example a directory or unreadable path) is `Error::Io` naming the path.
-- The config path uses XDG on every platform, macOS included.
+- The config path uses XDG on every supported platform, macOS included; Windows has no build. A relative `XDG_CONFIG_HOME` has no root and is ignored.
 - A blank environment override counts as unset and falls through to the next source. A non-blank invalid override is an error; a flag wins even over an invalid environment value. A non-UTF-8 path fact is used as bytes; a non-UTF-8 `PTAL_ENTER` is an environment error.
 - Config file values are exact: `enter = "save "` is invalid, while the `PTAL_ENTER` override trims outer whitespace. A relative `XDG_CONFIG_HOME` is ignored and falls through to `HOME`.
 
