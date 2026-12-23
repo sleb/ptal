@@ -120,6 +120,13 @@ fn readme_and_interfaces_describe_the_config_file_and_command() {
         "config file",
         "default",
         "`config_invalid`",
+        "`author`",
+        "`data_dir`",
+        "`PTAL_DATA_DIR`",
+        "$XDG_DATA_HOME",
+        "`$USER`",
+        "`--as`",
+        "`PTAL_AUTHOR`",
         "`enter`",
         "`--enter`",
         "`PTAL_ENTER`",
@@ -136,6 +143,11 @@ fn readme_and_interfaces_describe_the_config_file_and_command() {
             "README Configuration lacks {needle:?}"
         );
     }
+    let agents = section(&readme, "### For agents", "## Troubleshooting");
+    assert!(
+        agents.contains("ignores `author` in the config file"),
+        "For agents does not say the CLI ignores config author"
+    );
     let interfaces = read("docs/interfaces.md");
     for needle in [
         "### Configuration",
@@ -153,6 +165,12 @@ fn readme_and_interfaces_describe_the_config_file_and_command() {
         "`env`",
         "`file`",
         "`default`",
+        "`author`",
+        "`data_dir`",
+        "`PTAL_DATA_DIR`",
+        "$XDG_DATA_HOME",
+        "`$USER`",
+        "ignores config `author`",
         "`wait`, `config` or `help`",
     ] {
         assert!(
@@ -165,10 +183,39 @@ fn readme_and_interfaces_describe_the_config_file_and_command() {
         section(&readme, "## Troubleshooting", "## Where data lives").contains("`config_invalid`")
     );
     let config_doc = read("docs/components/config.md");
-    for needle in ["Settings::entries()", "config_invalid", "ResolveError"] {
+    for needle in [
+        "Settings::entries()",
+        "config_invalid",
+        "ResolveError",
+        "`author`",
+        "`data_dir`",
+        "resolve_data_dir",
+    ] {
         assert!(
             config_doc.contains(needle),
             "docs/components/config.md lacks {needle:?}"
+        );
+    }
+    let store_doc = read("docs/components/store.md");
+    for needle in [
+        "config `data_dir`",
+        "Store::new",
+        "never reads the environment",
+    ] {
+        assert!(
+            store_doc.contains(needle),
+            "docs/components/store.md lacks {needle:?}"
+        );
+    }
+    let architecture = read("ARCHITECTURE.md");
+    for needle in [
+        "**Author.**",
+        "**Data dir comes from config.**",
+        "**Enter keys follow the terminal.**",
+    ] {
+        assert!(
+            architecture.contains(needle),
+            "ARCHITECTURE.md lacks {needle:?}"
         );
     }
 }
@@ -624,7 +671,9 @@ fn readme_data_section_matches_the_store() {
     let data = section(&readme, "## Where data lives", "## Building");
     for want in [
         "PTAL_DATA_DIR",
+        "data_dir",
         "XDG_DATA_HOME",
+        "~/.local/share/ptal",
         "<slug>-<hash8>",
         "review.json",
         "review.lock",
@@ -645,6 +694,10 @@ fn readme_data_section_matches_the_store() {
     ] {
         assert!(store.contains(file), "src/store.rs lost {file:?}");
     }
+    assert!(
+        !store.contains("std::env"),
+        "store must receive its path; config resolves env"
+    );
     // The removal recipe matches the stored path field, which is pretty-printed.
     assert!(data.contains("\"path\": \""));
 }
@@ -659,8 +712,10 @@ fn readme_troubleshooting_matches_the_binary() {
     for (code, message) in [
         ("not_a_terminal", Failure::NotATerminal.to_string()),
         ("missing_author", Failure::MissingAuthor.to_string()),
+        ("missing_author", Failure::MissingTuiAuthor.to_string()),
         ("locked", Error::Locked.to_string()),
         ("file_changed", Error::FileChanged.to_string()),
+        ("no_data_dir", Error::NoDataDir.to_string()),
     ] {
         assert!(
             troubleshooting.contains(&format!("`{code}`")),
@@ -675,11 +730,12 @@ fn readme_troubleshooting_matches_the_binary() {
             "src/cli.rs no longer has the code {code}"
         );
     }
-    // The TUI reads `$USER` only; the README must not send its users to
-    // `PTAL_AUTHOR`.
-    assert!(troubleshooting.contains("export USER=<name>"));
+    // The TUI reads config `author` or `$USER`; the README must not send its
+    // users to `PTAL_AUTHOR` for the TUI.
+    assert!(troubleshooting.contains("`author`"));
+    assert!(troubleshooting.contains("`$USER`"));
     assert!(!troubleshooting.contains("export PTAL_AUTHOR"));
-    assert!(cli.contains("std::env::var(\"USER\")"));
+    assert!(read("src/config.rs").contains("user: get(\"USER\")"));
 }
 
 #[test]

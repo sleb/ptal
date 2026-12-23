@@ -37,6 +37,9 @@ pub enum Failure {
     /// A write command had neither `--as` nor `PTAL_AUTHOR`.
     #[error("no author: pass --as <name> or set PTAL_AUTHOR")]
     MissingAuthor,
+    /// The TUI had neither config `author` nor a non-blank `$USER`.
+    #[error("no author: set author in the config file or set $USER")]
+    MissingTuiAuthor,
     /// `ptal <file>` needs an interactive terminal on stdin and stdout.
     #[error("the interactive view needs a terminal; agents should use `ptal comments`")]
     NotATerminal,
@@ -56,7 +59,7 @@ impl Failure {
     pub fn classify(&self) -> (&'static str, u8) {
         match self {
             Failure::Usage(_) => ("usage", EXIT_CALLER),
-            Failure::MissingAuthor => ("missing_author", EXIT_CALLER),
+            Failure::MissingAuthor | Failure::MissingTuiAuthor => ("missing_author", EXIT_CALLER),
             Failure::NotATerminal => ("not_a_terminal", EXIT_RUNTIME),
             Failure::Terminal(_) => ("terminal", EXIT_RUNTIME),
             Failure::Stdout(_) => ("io", EXIT_RUNTIME),
@@ -87,14 +90,10 @@ impl Failure {
 /// Everything `run` needs from the process, injected so tests can drive every
 /// path in-process.
 pub struct Env<C: Clock, T: Ticker> {
-    /// Review operations (store and clock). `None` when no data directory
-    /// could be resolved; only commands that need the store then fail, with
-    /// `no_data_dir`, so `--help`, `--version` and usage errors still work.
-    pub reviews: Option<Reviews<C>>,
+    /// The clock reviews are stamped with.
+    pub clock: C,
     /// Value of `PTAL_AUTHOR`, if set.
     pub author_env: Option<String>,
-    /// Value of `USER`, if set: who the TUI writes comments as.
-    pub user: Option<String>,
     /// Process facts the config component reads.
     pub config: config::Facts,
     /// Whether stdin is a terminal (the TUI reads keys from it).
@@ -292,7 +291,8 @@ or hand-off referred to; the top-level `revision` is the file's current one,
 or null if nothing has been written against it yet.
 
 Author: write commands need --as <name> or the PTAL_AUTHOR environment
-variable. ptal never guesses one.
+variable. The CLI ignores `author` in the config file and never guesses one.
+The TUI uses `author` from the config file, else $USER.
 
 Output is JSON when stdout is not a terminal, or with --json, except
 `ptal skill`, which always prints markdown. Each command's help,
@@ -315,8 +315,9 @@ Exit codes:
 
 Config: $XDG_CONFIG_HOME/ptal/config.toml (default ~/.config/ptal/config.toml),
 or PTAL_CONFIG; missing means defaults, bad is config_invalid. See `ptal config`.
-Environment: PTAL_AUTHOR is the default --as name. Reviews are kept under
-PTAL_DATA_DIR, else $XDG_DATA_HOME/ptal, else ~/.local/share/ptal.
+Environment: PTAL_AUTHOR is the default --as name (the CLI ignores config
+`author`). Reviews are kept under PTAL_DATA_DIR, else `data_dir` in the config
+file, else $XDG_DATA_HOME/ptal, else ~/.local/share/ptal.
 PTAL_ENTER sets the comment-box enter key: auto, save or newline. --enter
 overrides PTAL_ENTER, which overrides `enter` in the config file; the default
 is auto. Forcing save needs bracketed paste for multi-line pastes.";
@@ -373,6 +374,8 @@ not a terminal, or with --json:
   {\"path\": \"/home/me/.config/ptal/config.toml\" | null,
    \"exists\": true,
    \"settings\": {
+     \"author\": {\"value\": \"Alice\", \"source\": \"file\"},
+     \"data_dir\": {\"value\": \"/home/me/.local/share/ptal\", \"source\": \"default\"},
      \"enter\": {\"value\": \"auto\", \"source\": \"default\"}
    }}
 
@@ -382,6 +385,8 @@ The file is $XDG_CONFIG_HOME/ptal/config.toml (default
 malformed TOML, unknown keys and invalid values are config_invalid.
 
 Example config file:
+  author = \"Alice\"
+  data_dir = \"~/reviews\"
   enter = \"auto\"
 
 Example:
@@ -697,7 +702,7 @@ fn config_text(settings: &config::Settings) -> String {
             text,
             "{} = {}  ({})",
             entry.key,
-            entry.value,
+            entry.value.as_deref().unwrap_or("null"),
             entry.source.as_str()
         );
     }
@@ -928,7 +933,7 @@ fn load_settings(facts: &config::Facts, flags: config::Flags) -> Result<config::
 
 /// Parse `args` (including the program name), execute, and return the exit
 /// status. Data goes to `out`, errors to `err`.
-pub fn run<C: Clock, T: Ticker>(
+pub fn run<C: Clock + Clone, T: Ticker>(
     args: impl IntoIterator<Item = impl Into<OsString>>,
     env: &Env<C, T>,
     out: &mut dyn Write,
@@ -963,13 +968,25 @@ pub fn run<C: Clock, T: Ticker>(
             Action::Skill => emit_output(&Output::Skill, None, env, out, json),
             Action::Config => load_settings(&env.config, flags)
                 .and_then(|settings| emit_output(&Output::Config(settings), None, env, out, json)),
-            Action::Data(data) => config::load(&env.config)
-                .map_err(Failure::Core)
-                .and_then(|_| run_command(data, env, out, json)),
+            Action::Data(data) => {
+                config::load(&env.config)
+                    .map_err(Failure::Core)
+                    .and_then(|loaded| {
+                        let data_dir = config::resolve_data_dir(&loaded, &env.config).value;
+                        let reviews = data_dir
+                            .map(|dir| Reviews::with_clock(Store::new(dir), env.clock.clone()));
+                        run_command(data, reviews.as_ref(), env, out, json)
+                    })
+            }
         },
-        (None, Some(file)) => {
-            load_settings(&env.config, flags).and_then(|settings| launch_tui(file, &settings, env))
-        }
+        (None, Some(file)) => load_settings(&env.config, flags).and_then(|settings| {
+            let reviews = settings
+                .data_dir
+                .value
+                .clone()
+                .map(|dir| Reviews::with_clock(Store::new(dir), env.clock.clone()));
+            launch_tui(file, &settings, reviews.as_ref(), env)
+        }),
     };
     match result {
         Ok(()) => 0,
@@ -1016,12 +1033,13 @@ fn report<C: Clock, T: Ticker>(
 /// Execute an agent data command and print its result to `out`.
 fn run_command<C: Clock, T: Ticker>(
     command: DataCommand<'_>,
+    reviews: Option<&Reviews<C>>,
     env: &Env<C, T>,
     out: &mut dyn Write,
     json: bool,
 ) -> Result<(), Failure> {
     let file = command.file();
-    let output = dispatch(command, env)?;
+    let output = dispatch(command, reviews, env)?;
     emit_output(&output, Some(file), env, out, json)
 }
 
@@ -1055,21 +1073,18 @@ fn emit_output<C: Clock, T: Ticker>(
 fn launch_tui<C: Clock, T: Ticker>(
     file: &Path,
     settings: &config::Settings,
+    reviews: Option<&Reviews<C>>,
     env: &Env<C, T>,
 ) -> Result<(), Failure> {
     if !(env.stdin_is_tty && env.stdout_is_tty) {
         return Err(Failure::NotATerminal);
     }
-    let author = env
-        .user
+    let author = settings
+        .author
+        .value
         .as_deref()
-        .map(str::trim)
-        .filter(|user| !user.is_empty())
-        .ok_or(Failure::MissingAuthor)?;
-    let reviews = env
-        .reviews
-        .as_ref()
-        .ok_or(Failure::Core(Error::NoDataDir))?;
+        .ok_or(Failure::MissingTuiAuthor)?;
+    let reviews = reviews.ok_or(Failure::Core(Error::NoDataDir))?;
     let preference = EnterPreference::from(settings.enter.value);
     let view = tui::load(reviews, file)?;
     let size = tui::terminal_size().map_err(Failure::Terminal)?;
@@ -1080,12 +1095,10 @@ fn launch_tui<C: Clock, T: Ticker>(
 
 fn dispatch<C: Clock, T: Ticker>(
     command: DataCommand<'_>,
+    reviews: Option<&Reviews<C>>,
     env: &Env<C, T>,
 ) -> Result<Output, Failure> {
-    let reviews = env
-        .reviews
-        .as_ref()
-        .ok_or(Failure::Core(Error::NoDataDir))?;
+    let reviews = reviews.ok_or(Failure::Core(Error::NoDataDir))?;
     match command {
         DataCommand::Comments { file, all } => Ok(Output::Threads(reviews.view(file, all)?)),
         DataCommand::Add {
@@ -1177,11 +1190,8 @@ pub fn main() -> ExitCode {
     let stdout_is_tty = io::stdout().is_terminal();
     let stderr_is_tty = io::stderr().is_terminal();
     let env = Env {
-        reviews: Store::from_env()
-            .ok()
-            .map(|store| Reviews::with_clock(store, SystemClock)),
+        clock: SystemClock,
         author_env: std::env::var("PTAL_AUTHOR").ok(),
-        user: std::env::var("USER").ok(),
         config: config::Facts::from_lookup(|key| std::env::var_os(key)),
         stdin_is_tty: io::stdin().is_terminal(),
         stdout_is_tty,
@@ -1233,6 +1243,7 @@ mod tests {
         vec![
             (Failure::Usage("bad".into()), "usage", 2),
             (Failure::MissingAuthor, "missing_author", 2),
+            (Failure::MissingTuiAuthor, "missing_author", 2),
             (Failure::NotATerminal, "not_a_terminal", 1),
             (Failure::Terminal(io_err()), "terminal", 1),
             (Failure::Stdout(io_err()), "io", 1),
@@ -1328,6 +1339,10 @@ mod tests {
             "no author: pass --as <name> or set PTAL_AUTHOR"
         );
         assert_eq!(
+            Failure::MissingTuiAuthor.to_string(),
+            "no author: set author in the config file or set $USER"
+        );
+        assert_eq!(
             Failure::NotATerminal.to_string(),
             "the interactive view needs a terminal; agents should use `ptal comments`"
         );
@@ -1419,10 +1434,13 @@ mod tests {
         ) -> Env<fn() -> String, T> {
             let clock: fn() -> String = || NOW.to_string();
             Env {
-                reviews: Some(Reviews::with_clock(Store::new(&self.data), clock)),
+                clock,
                 author_env: author.map(String::from),
-                user: Some("scott".into()),
-                config: config::Facts::default(),
+                config: config::Facts {
+                    user: Some("scott".into()),
+                    ptal_data_dir: Some(self.data.clone().into_os_string()),
+                    ..config::Facts::default()
+                },
                 stdin_is_tty: tty,
                 stdout_is_tty: tty,
                 stderr_is_tty: tty,
@@ -1452,10 +1470,14 @@ mod tests {
         }
 
         fn env_without_store(&self, tty: bool) -> Env<fn() -> String, SystemTicker> {
-            Env {
-                reviews: None,
-                ..self.env(None, tty)
-            }
+            let base = self.env(None, tty);
+            let config = config::Facts {
+                ptal_data_dir: None,
+                xdg_data_home: None,
+                home: None,
+                ..base.config.clone()
+            };
+            Env { config, ..base }
         }
 
         fn env_with_config(
@@ -2270,8 +2292,9 @@ c2  open  outdated  lines 3-4
     #[test]
     fn config_default_json_reports_the_path_existence_and_every_setting() {
         let fx = fixture("one\n");
+        let env = fx.env_with_config(config::Facts::default(), false);
 
-        let out = fx.run(&["config"]);
+        let out = fx.run_with(&["config"], &env);
 
         assert_eq!(
             config_json(&out),
@@ -2279,6 +2302,8 @@ c2  open  outdated  lines 3-4
                 "path": null,
                 "exists": false,
                 "settings": {
+                    "author": {"value": null, "source": "default"},
+                    "data_dir": {"value": null, "source": "default"},
                     "enter": {"value": "auto", "source": "default"}
                 }
             })
@@ -2300,6 +2325,10 @@ c2  open  outdated  lines 3-4
             path.to_string_lossy().as_ref()
         );
         assert_eq!(config_json(&missing)["exists"], false);
+        assert_eq!(
+            config_json(&missing)["settings"]["author"],
+            serde_json::json!({"value": null, "source": "default"})
+        );
         assert_eq!(
             config_json(&missing)["settings"]["enter"],
             serde_json::json!({"value": "auto", "source": "default"})
@@ -2347,7 +2376,15 @@ c2  open  outdated  lines 3-4
         let none = fx.run_with(&["config"], &fx.env(None, true));
         assert_eq!(
             (none.code, none.stdout.as_str(), none.stderr.as_str()),
-            (0, "config: none (missing)\nenter = auto  (default)\n", "")
+            (
+                0,
+                format!(
+                    "config: none (missing)\nauthor = scott  (env)\ndata_dir = {}  (env)\nenter = auto  (default)\n",
+                    fx.data.display()
+                )
+                .as_str(),
+                ""
+            )
         );
 
         let facts = config::Facts {
@@ -2358,7 +2395,7 @@ c2  open  outdated  lines 3-4
         assert_eq!(
             missing.stdout,
             format!(
-                "config: {} (missing)\nenter = auto  (default)\n",
+                "config: {} (missing)\nauthor = null  (default)\ndata_dir = null  (default)\nenter = auto  (default)\n",
                 path.display()
             )
         );
@@ -2367,7 +2404,10 @@ c2  open  outdated  lines 3-4
         let found = fx.run_with(&["config"], &fx.env_with_config(facts, true));
         assert_eq!(
             found.stdout,
-            format!("config: {} (found)\nenter = save  (file)\n", path.display())
+            format!(
+                "config: {} (found)\nauthor = null  (default)\ndata_dir = null  (default)\nenter = save  (file)\n",
+                path.display()
+            )
         );
     }
 
@@ -2401,6 +2441,8 @@ c2  open  outdated  lines 3-4
             "env",
             "file",
             "default",
+            "author =",
+            "data_dir =",
             "enter =",
             "Example",
             "PTAL_CONFIG",
@@ -2671,6 +2713,7 @@ c2  open  outdated  lines 3-4
             "XDG_DATA_HOME",
             "~/.local/share/ptal",
             "`enter`",
+            "data_dir",
             "config",
             "--enter",
         ] {
@@ -3216,13 +3259,17 @@ c2  open  outdated  lines 3-4
     }
 
     #[test]
-    fn the_tui_needs_a_user_before_it_touches_the_terminal() {
+    fn the_tui_needs_a_configured_or_user_author_before_touching_the_terminal() {
         let fx = fixture("one\n");
         for user in [None, Some("  ".to_string())] {
+            let base = fx.env(None, true);
             let env = Env {
-                user,
+                config: config::Facts {
+                    user: user.map(std::ffi::OsString::from),
+                    ..base.config.clone()
+                },
                 stderr_is_tty: false,
-                ..fx.env(None, true)
+                ..base
             };
 
             let out = fx.run_with(&["FILE"], &env);
@@ -3230,6 +3277,8 @@ c2  open  outdated  lines 3-4
             assert_eq!(out.code, 2);
             assert_eq!(out.stdout, "");
             assert_eq!(out.error_code(), "missing_author");
+            assert!(out.stderr.contains("author"), "{}", out.stderr);
+            assert!(out.stderr.contains("USER"), "{}", out.stderr);
         }
     }
 

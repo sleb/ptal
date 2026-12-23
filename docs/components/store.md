@@ -5,7 +5,7 @@
 ## Owns
 
 ### Layout
-The data dir is `$PTAL_DATA_DIR`, else `$XDG_DATA_HOME/ptal`, else `~/.local/share/ptal`. Empty variables count as unset.
+The data dir is resolved by `config`: `$PTAL_DATA_DIR`, else config `data_dir` (absolute or `~/...` expanded with `HOME`), else `$XDG_DATA_HOME/ptal`, else `~/.local/share/ptal`. Empty variables count as unset; a relative `XDG_DATA_HOME` is ignored. `Store::new` receives the resolved path and never reads the environment.
 
 ```
 <data>/<slug>-<hash8>/        slug = file name sanitized to [A-Za-z0-9._-];
@@ -38,6 +38,7 @@ The data dir is `$PTAL_DATA_DIR`, else `$XDG_DATA_HOME/ptal`, else `~/.local/sha
 - An `Err` from the closure writes nothing, snapshots included.
 
 ## Contract
+- `Store::new(root)` is the only constructor and takes the path resolved by `config`; `store` never reads the environment.
 - `with_review(file, |&mut Review, &mut Snapshots| -> Result<R>) -> Result<R>` is the only mutation primitive.
 - `Snapshots::keep(bytes)` stages a snapshot and returns its hash.
 - `load(file)` and `load_revision(file, sha) -> Option<bytes>` take no lock: rename makes each read a consistent snapshot.
@@ -47,5 +48,5 @@ The data dir is `$PTAL_DATA_DIR`, else `$XDG_DATA_HOME/ptal`, else `~/.local/sha
 - `content_hash(bytes)` is the one hashing rule, shared with `review`.
 
 ## Tests
-- Data-dir and review-dir naming, stale-temp recovery, schema refusal and lock contention.
+- Review-dir naming, stale-temp recovery, schema refusal and lock contention; data-dir precedence and validation are tested in `config`.
 - Snapshots hold exact bytes, are not written on `Err` or `Locked`, are never rewritten, and leave the reviewed file's bytes and mtime alone.

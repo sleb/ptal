@@ -88,9 +88,13 @@ impl Sandbox {
 
     /// Feed `keys` through `step`; `Break` stops the script early.
     fn press(&self, app: &mut App, keys: &[&str]) -> ControlFlow<()> {
+        self.press_as(app, keys, "scott")
+    }
+
+    fn press_as(&self, app: &mut App, keys: &[&str], author: &str) -> ControlFlow<()> {
         for name in keys {
             let event = Event::Key(key(name));
-            step(app, event, &self.reviews, &self.file, "scott")?;
+            step(app, event, &self.reviews, &self.file, author)?;
         }
         ControlFlow::Continue(())
     }
@@ -389,6 +393,58 @@ fn a_ragged_table_shows_its_raw_text() {
 }
 
 #[test]
+fn a_configured_data_dir_is_shared_by_the_cli_and_tui() {
+    use ptal::config;
+
+    let sb = sandbox(PLAN);
+    let custom = sb._tmp.path().join("configured-data");
+    let config_path = sb._tmp.path().join("config.toml");
+    fs::write(
+        &config_path,
+        format!("data_dir = \"{}\"\n", custom.display()),
+    )
+    .unwrap();
+    let facts = config::Facts {
+        ptal_config: Some(config_path.clone().into_os_string()),
+        ..config::Facts::default()
+    };
+    let settings = config::resolve(
+        config::load(&facts).unwrap(),
+        &facts,
+        config::Flags::default(),
+    )
+    .unwrap();
+    let dir = settings.data_dir.value.expect("configured data dir");
+    assert_eq!(dir, custom);
+    let tui_reviews = Reviews::new(Store::new(&dir));
+
+    let out = sb
+        .command(&[
+            "add",
+            sb.file.to_str().unwrap(),
+            "--lines",
+            "1",
+            "From CLI",
+            "--as",
+            "claude",
+        ])
+        .env("PTAL_CONFIG", &config_path)
+        .env_remove("PTAL_DATA_DIR")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let view = load(&tui_reviews, &sb.file).unwrap();
+    assert_eq!(view.threads.len(), 1);
+    assert_eq!(view.threads[0].thread.comments[0].author, "claude");
+    assert_eq!(view.threads[0].thread.comments[0].body, "From CLI");
+}
+
+#[test]
 fn an_agent_reply_shows_as_waiting_and_is_readable_in_the_panel() {
     let sb = sandbox(PLAN);
     sb.reviews
@@ -408,6 +464,80 @@ fn an_agent_reply_shows_as_waiting_and_is_readable_in_the_panel() {
     assert!(panel.contains("Is this the right name?"), "{panel}");
     assert!(panel.contains("claude ·"), "{panel}");
     assert!(panel.contains("Renamed it, see the diff."), "{panel}");
+}
+
+#[test]
+fn a_configured_tui_author_attributes_actions_and_waiting_marker() {
+    use ptal::config;
+
+    let sb = sandbox(PLAN);
+    let config_path = sb._tmp.path().join("config.toml");
+    fs::write(&config_path, "author = \"Piper\"\n").unwrap();
+    let facts = config::Facts {
+        ptal_config: Some(config_path.into_os_string()),
+        ..config::Facts::default()
+    };
+    let settings = config::resolve(
+        config::load(&facts).unwrap(),
+        &facts,
+        config::Flags::default(),
+    )
+    .unwrap();
+    let author = settings.author.value.as_deref().expect("configured author");
+    assert_eq!(author, "Piper");
+
+    sb.reviews
+        .add_thread(&sb.file, 3, 3, "rename?", "claude")
+        .unwrap();
+    let view = load(&sb.reviews, &sb.file).unwrap();
+    let mut app = open(
+        view,
+        &sb.file,
+        author,
+        (COLS, ROWS),
+        true,
+        EnterKeys::Newline,
+    );
+    assert!(screen(&app).contains("◆ 3│three"), "{}", screen(&app));
+
+    let _ = sb.press_as(
+        &mut app,
+        &["j", "j", "enter", "r", "h", "i", "ctrl+s"],
+        author,
+    );
+    let all = sb.reviews.view(&sb.file, true).unwrap().threads;
+    assert_eq!(all[0].thread.comments.last().unwrap().author, "Piper");
+    let _ = sb.press_as(&mut app, &["esc"], author);
+    assert!(screen(&app).contains("● 3│three"), "{}", screen(&app));
+
+    let _ = sb.press_as(&mut app, &["enter", "x"], author);
+    let all = sb.reviews.view(&sb.file, true).unwrap().threads;
+    assert!(
+        matches!(
+            &all[0].thread.status,
+            ptal::model::Status::Resolved { resolved_by, .. } if resolved_by == "Piper"
+        ),
+        "{:?}",
+        all[0].thread.status
+    );
+    let _ = sb.press_as(&mut app, &["esc"], author);
+    assert!(screen(&app).contains("○ 3│three"), "{}", screen(&app));
+
+    let _ = sb.press_as(&mut app, &["enter", "o"], author);
+    let all = sb.reviews.view(&sb.file, true).unwrap().threads;
+    assert!(matches!(all[0].thread.status, ptal::model::Status::Open));
+
+    let _ = sb.press_as(
+        &mut app,
+        &["esc", "G", "enter", "n", "e", "w", "ctrl+s"],
+        author,
+    );
+    let all = sb.reviews.view(&sb.file, true).unwrap().threads;
+    let added = all
+        .iter()
+        .find(|view| view.thread.comments.len() == 1 && view.thread.comments[0].body == "new")
+        .expect("new thread saved");
+    assert_eq!(added.thread.comments[0].author, "Piper");
 }
 
 #[test]

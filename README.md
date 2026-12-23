@@ -177,7 +177,8 @@ Help and review overlays:
   and outside the box it is ignored.
 - If a save fails, the box stays open with your draft and shows the error on
   its bottom border.
-- Comments are written as `$USER`.
+- Comments are written as `author` from the config file, else `$USER`; see
+  [Configuration](#configuration).
 - The gutter marks lines inside a thread: `●` open, `◆` open and waiting on
   you (its last comment is not yours), `○` resolved.
 - The thread panel shows each thread's status, `outdated` state, quoted text
@@ -269,9 +270,10 @@ A saved skill is a snapshot: run `ptal skill` again after upgrading ptal.
 Edit its `Your choices` section to set what you want the agent to do.
 
 Writes require `--as <name>` (or `PTAL_AUTHOR`) so every message is
-attributed. Output is JSON when stdout is not a terminal, or always with
-`--json`. Failures print nothing on stdout and one JSON error line on stderr;
-exit `2` means the invocation can be fixed, `1` is a runtime failure (see
+attributed; the CLI ignores `author` in the config file. Output is JSON when
+stdout is not a terminal, or always with `--json`. Failures print nothing on
+stdout and one JSON error line on stderr; exit `2` means the invocation can be
+fixed, `1` is a runtime failure (see
 [docs/interfaces.md](docs/interfaces.md#exit-codes)).
 
 ## Configuration
@@ -284,11 +286,17 @@ built-in default.
 
 The config file is strict TOML; a relative `XDG_CONFIG_HOME` is ignored. A
 malformed file, an unknown key or an invalid value fails with `config_invalid`
-(exit `1`), naming the file and key, before the TUI takes over the screen. The
-setting today is `enter`, the comment box's enter key; `--enter` and
-`PTAL_ENTER` override it in that order:
+(exit `1`), naming the file and key, before the TUI takes over the screen.
+Settings today are `author`, the TUI name (trimmed; blank falls back to
+`$USER`; CLI writes ignore it and still need `--as` or `PTAL_AUTHOR`),
+`data_dir` (an absolute path or `~/...` expanded with `HOME`; `PTAL_DATA_DIR`
+wins, then `$XDG_DATA_HOME/ptal`, then `~/.local/share/ptal`; empty, relative,
+bare `~` and `~user` are invalid), and `enter`, the comment box's enter key
+(`--enter` and `PTAL_ENTER` override it in that order):
 
 ```toml
+author = "Alice" # TUI name; blank/unset falls back to $USER; CLI ignores it
+data_dir = "~/reviews" # absolute or ~/...; PTAL_DATA_DIR wins
 enter = "auto"   # auto, save or newline; --enter and PTAL_ENTER win
 ```
 
@@ -303,7 +311,11 @@ ptal config --json   # JSON for scripts and agents
 
 ```json
 {"path": "/home/me/.config/ptal/config.toml", "exists": false,
- "settings": {"enter": {"value": "auto", "source": "default"}}}
+ "settings": {
+   "author": {"value": null, "source": "default"},
+   "data_dir": {"value": null, "source": "default"},
+   "enter": {"value": "auto", "source": "default"}
+ }}
 ```
 
 ## Troubleshooting
@@ -330,10 +342,15 @@ process exits.
 the screen or the agent last read it, so the write was refused. Read again
 (`ptal comments`, or let the TUI refresh) and repeat the write.
 
-**`missing_author`: no author: pass --as <name> or set PTAL_AUTHOR.** The TUI
-signs comments with `$USER` and exits with this when it is unset. Run
-`export USER=<name>`. (`PTAL_AUTHOR` and `--as` apply to the write commands,
-not the TUI.)
+**`no_data_dir`: cannot determine the data directory: set PTAL_DATA_DIR.**
+Neither `PTAL_DATA_DIR`, config `data_dir`, `$XDG_DATA_HOME` nor `$HOME` named
+a data directory. Set `PTAL_DATA_DIR` or `data_dir`.
+
+**`missing_author`: no author.** A CLI write without `--as` or `PTAL_AUTHOR`
+says `no author: pass --as <name> or set PTAL_AUTHOR`; the CLI ignores config
+`author`. The TUI without config `author` or a non-blank `$USER` says
+`no author: set author in the config file or set $USER`. Set `author` in the
+config file, or set `USER` in the environment.
 
 **My comments vanished after I renamed or moved the file.** A review belongs
 to the file's path, so the renamed file started a new, empty review. The old
@@ -342,7 +359,8 @@ one is still on disk; see [Where data lives](#where-data-lives).
 ## Where data lives
 
 `$XDG_DATA_HOME/ptal/` (default `~/.local/share/ptal/`, on macOS too). Override
-with `PTAL_DATA_DIR`. Nothing is written next to the reviewed file.
+with `PTAL_DATA_DIR` or `data_dir` in the config file (an absolute path or
+`~/...`, expanded with `HOME`). Nothing is written next to the reviewed file.
 
 Each reviewed file gets its own directory there, `<slug>-<hash8>/`: `<slug>`
 is the file's name, and `<hash8>` is a hash of its canonical absolute path.
@@ -358,8 +376,9 @@ one review. A rename or move gives the file a new path and so a new, empty
 review. A copy is a new file too.
 
 ptal never deletes a review, so throwaway ones pile up. To remove one, delete
-its directory. `<data dir>` is `$PTAL_DATA_DIR`, else `$XDG_DATA_HOME/ptal`,
-else `~/.local/share/ptal`. `review.json` records the file's full path, so
+its directory. `<data dir>` is `$PTAL_DATA_DIR`, else config `data_dir`, else
+`$XDG_DATA_HOME/ptal`, else `~/.local/share/ptal`. `review.json` records the
+file's full path, so
 `grep -lF '"path": "/full/path/to/plan.md"' <data dir>/*/review.json` finds
 it; check the match, then `rm -r <data dir>/<slug>-<hash8>`. To remove them
 all, `rm -r <data dir>`.

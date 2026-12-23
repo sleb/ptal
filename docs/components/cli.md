@@ -4,12 +4,12 @@
 
 ## Structure
 - The whole flow is `run(args, &Env, out, err) -> u8`.
-- The process facts are injected via `Env`: store, clock, ticker, `PTAL_AUTHOR`, `USER`, TTY/color flags and config facts (`PTAL_CONFIG`, `XDG_CONFIG_HOME`, `HOME`, `PTAL_ENTER`). Every path is therefore testable in-process, and `main` only fills `Env` from the real process.
-- The ticker comes from `Env.ticker`, the `T` of `Env<C, T>` (`SystemTicker` in `main`), so in-process tests never sleep.
-- After clap accepts the invocation, `run` loads and validates the config once for every command except `skill`, then resolves effective settings once with flag > env > file > default. A broken config fails with `config_invalid` before store, TTY, author or terminal checks; `--help`, `--version` and usage errors never read config.
+- The process facts are injected via `Env`: clock, ticker, `PTAL_AUTHOR`, TTY/color flags and config facts (`PTAL_CONFIG`, `XDG_CONFIG_HOME`, `HOME`, `PTAL_ENTER`, `USER`, `PTAL_DATA_DIR`, `XDG_DATA_HOME`). Every path is therefore testable in-process, and `main` only fills `Env` from the real process.
+- The ticker comes from `Env.ticker`, the `T` of `Env<C, T>` (`SystemTicker` in `main`), so in-process tests never sleep. `run` constructs `Store`/`Reviews` from the resolved data dir with `Env.clock`, so no store is injected and no process environment is read below `cli`.
+- After clap accepts the invocation, `run` loads and validates the config once for every command except `skill`. The TUI and `ptal config` resolve all effective settings once with flag > env > file > default; data commands resolve only the data dir for their store (so an invalid `PTAL_ENTER` never breaks them). A broken config fails with `config_invalid` before store, TTY, author or terminal checks; `--help`, `--version` and usage errors never read config.
 - `run` splits into `run_command` and `launch_tui`.
-- `launch_tui` refuses everything it can before the terminal is touched: no TTY on stdin and stdout (`not_a_terminal`), blank `$USER` (`missing_author`), unreadable file.
-- The TUI's author is `$USER` (via `Env.user`), never `PTAL_AUTHOR`.
+- `launch_tui` refuses everything it can before the terminal is touched: no TTY on stdin and stdout (`not_a_terminal`), no author (`missing_author`), unreadable file.
+- The TUI's author is config `author`, else a non-blank `$USER` (via `config::resolve` and `Settings.author`), never `PTAL_AUTHOR`; none is `Failure::MissingTuiAuthor` with the message naming config `author` and `$USER`.
 - The comment-box enter preference is `--enter` (bare `ptal <FILE>` only), else `PTAL_ENTER`, else file `enter`, else auto. `config::resolve` records the value and source; `launch_tui` converts it to `EnterPreference`, resolves it with `tui::resolve_enter_keys` and passes the `EnterKeys` to `tui::open`. Data commands validate the config file but do not resolve `PTAL_ENTER`, so a bad enter environment override never breaks them.
 
 ## Commands
@@ -21,7 +21,8 @@
 
 ## Author
 - Writes require `--as <name>` or `PTAL_AUTHOR` (blank counts as unset).
-- The CLI never invents an author and never reads `$USER`.
+- The CLI never invents an author, never reads `$USER`, and ignores config `author`; an agent cannot accidentally write as the human.
+- The TUI's author is config `author`, else `$USER`; `launch_tui` uses `Settings.author` and reports `missing_author` when neither is set.
 - Threads carry no `waiting_on` field. A thread is waiting on an agent when `Thread::is_waiting_on` its `--as` name: open, last comment by someone else, exact match.
 - The help says so and tells agents to use one stable name. A hand-off's `waiting` asks the same of the author handing off.
 
@@ -65,7 +66,7 @@
 
 ### `config`
 - Prints `{"path", "exists", "settings": {"<dotted.key>": {"value", "source"}}}`. `path` is a string or `null`; `exists` is whether the file was read; sources are `flag`, `env`, `file` or `default`.
-- `value` is the setting's string value; the only setting today is `enter` (`auto`, `save` or `newline`). Entries come from `Settings::entries()` in stable key order.
+- `value` is the setting's string value, or `null` when unset (`author` with no config or `$USER`, `data_dir` with no source); the settings are `author`, `data_dir` and `enter`. Entries come from `Settings::entries()` in stable key order.
 - On a TTY (without `--json`) it prints `config: <path> (found|missing)` or `config: none (missing)`, then one `key = value  (source)` line per setting.
 - A broken config fails with `config_invalid` before this output; `--help` on the command documents the shape and an example file.
 
@@ -94,6 +95,6 @@ The commands, output shapes and exit codes above, with [docs/interfaces.md](../i
 ## Tests
 - In-process tests in `src/cli.rs`: golden JSON, TTY rendering, the error table, help, config resolution reaching the TUI's `EnterKeys`, and both `config` output forms for missing/found files and every source.
 - Help tests pin the split: every `Failure::classify` code is in the top-level table, every subcommand is named there, and every subcommand's help says what it prints and has an example.
-- Process tests in `tests/cli.rs` cover streams, exit status and env; config loading, `config_invalid` precedence, `ptal config` output and exit behavior; turns passing between the library (as the TUI writes them) and separate `ptal` processes; and a spawned `ptal wait` woken by another process's hand-off.
+- Process tests in `tests/cli.rs` cover streams, exit status and env; config loading, `config_invalid` precedence, `ptal config` output and exit behavior, config `author` ignored by CLI writes, and a configured `data_dir` with `PTAL_DATA_DIR` overriding it; turns passing between the library (as the TUI writes them) and separate `ptal` processes; and a spawned `ptal wait` woken by another process's hand-off.
 - `tests/docs.rs` runs the built binary against `skills/ptal-review/SKILL.md`: the commands, flags and JSON fields the skill names must exist in the help, and `ptal skill` must print the file byte for byte.
 - `tests/docs.rs` also keeps the contributor skills `internal`, so `npx skills` lists only `ptal-review`.
