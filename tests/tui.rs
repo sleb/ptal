@@ -393,6 +393,58 @@ fn a_ragged_table_shows_its_raw_text() {
 }
 
 #[test]
+fn a_configured_data_dir_is_shared_by_the_cli_and_tui() {
+    use ptal::config;
+
+    let sb = sandbox(PLAN);
+    let custom = sb._tmp.path().join("configured-data");
+    let config_path = sb._tmp.path().join("config.toml");
+    fs::write(
+        &config_path,
+        format!("data_dir = \"{}\"\n", custom.display()),
+    )
+    .unwrap();
+    let facts = config::Facts {
+        ptal_config: Some(config_path.clone().into_os_string()),
+        ..config::Facts::default()
+    };
+    let settings = config::resolve(
+        config::load(&facts).unwrap(),
+        &facts,
+        config::Flags::default(),
+    )
+    .unwrap();
+    let dir = settings.data_dir.value.expect("configured data dir");
+    assert_eq!(dir, custom);
+    let tui_reviews = Reviews::new(Store::new(&dir));
+
+    let out = sb
+        .command(&[
+            "add",
+            sb.file.to_str().unwrap(),
+            "--lines",
+            "1",
+            "From CLI",
+            "--as",
+            "claude",
+        ])
+        .env("PTAL_CONFIG", &config_path)
+        .env_remove("PTAL_DATA_DIR")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let view = load(&tui_reviews, &sb.file).unwrap();
+    assert_eq!(view.threads.len(), 1);
+    assert_eq!(view.threads[0].thread.comments[0].author, "claude");
+    assert_eq!(view.threads[0].thread.comments[0].body, "From CLI");
+}
+
+#[test]
 fn an_agent_reply_shows_as_waiting_and_is_readable_in_the_panel() {
     let sb = sandbox(PLAN);
     sb.reviews

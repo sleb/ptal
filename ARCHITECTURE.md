@@ -24,8 +24,8 @@ This document is the end-to-end view: the layering, how comments follow edits, t
 
 - Dependencies point downward only. `model` depends on nothing in the crate.
 - `tui` and `cli` never use `store` directly. They use `anchor` only for read-only mapping (the TUI keeps its cursor in place across a re-read) and never to change data.
-- `cli` loads and validates the config file through `config`; the TUI and `ptal config` resolve effective settings with their sources, while other commands only validate the file. A broken config is refused before store, terminal or author checks. Settings reach `tui` as plain values and nothing below `cli` reads the config file. `config` depends only on `error` and `toml`, never on `store`, `review`, `tui`, `cli` or ratatui.
-- `cli` only constructs the `Store` (in `main` and in tests) to build `Reviews`.
+- `cli` loads and validates the config file through `config`; the TUI and `ptal config` resolve all effective settings, while data commands resolve the data dir for their store. A broken config is refused before store, terminal or author checks. Settings reach `tui` and `store` as plain values and nothing below `cli` reads the config file or environment. `config` depends only on `error` and `toml`, never on `store`, `review`, `tui`, `cli` or ratatui.
+- `cli` constructs the `Store` from the resolved data dir (`Store::new`) and builds `Reviews` with the injected clock.
 
 ## Key idea: revisions and anchoring
 
@@ -72,6 +72,7 @@ No trait is built for other presentations while there is one.
 - **One interface map.** [docs/interfaces.md](docs/interfaces.md) pairs each CLI command with its TUI key. Any change to either front end's surface updates it in the same change.
 - **Lines are 1-based and inclusive** everywhere in the model and on the wire.
 - **Author.** The CLI writes only as `--as` or `PTAL_AUTHOR` and ignores config `author`. The TUI writes as config `author`, else `$USER`, resolved by `config` in `cli` and passed to `tui` as a plain string.
+- **Data dir comes from config.** `cli` resolves `PTAL_DATA_DIR` > config `data_dir` (absolute or `~/...` with `HOME`) > `$XDG_DATA_HOME/ptal` > `$HOME/.local/share/ptal` and gives `store` the resulting path; `store` never reads the environment.
 - **Enter keys follow the terminal.** In the comment box, when enhanced keyboard reporting is enabled (kitty protocol, detected before the screen is taken over), `enter` saves and `shift+enter` / `alt+enter` starts a new line; otherwise `enter` starts a new line and `ctrl+s` saves. `ctrl+s` always saves. `--enter auto|save|newline`, `PTAL_ENTER` and config `enter` override detection (flag > env > file > default `auto`); an invalid `PTAL_ENTER` is reported only where that setting is used: the TUI and `ptal config`.
 - **Time is injected** (the clock, and `wait`'s ticker) so core logic is testable deterministically. Ids come from `Review::next_comment_id`, plain state, and nothing is random.
 - **Lints live in `Cargo.toml`'s `[lints]`:** a short curated list of clippy lints that caught real issues, not the `pedantic` group.

@@ -121,6 +121,9 @@ fn readme_and_interfaces_describe_the_config_file_and_command() {
         "default",
         "`config_invalid`",
         "`author`",
+        "`data_dir`",
+        "`PTAL_DATA_DIR`",
+        "$XDG_DATA_HOME",
         "`$USER`",
         "`--as`",
         "`PTAL_AUTHOR`",
@@ -163,6 +166,9 @@ fn readme_and_interfaces_describe_the_config_file_and_command() {
         "`file`",
         "`default`",
         "`author`",
+        "`data_dir`",
+        "`PTAL_DATA_DIR`",
+        "$XDG_DATA_HOME",
         "`$USER`",
         "ignores config `author`",
         "`wait`, `config` or `help`",
@@ -182,6 +188,8 @@ fn readme_and_interfaces_describe_the_config_file_and_command() {
         "config_invalid",
         "ResolveError",
         "`author`",
+        "`data_dir`",
+        "resolve_data_dir",
     ] {
         assert!(
             config_doc.contains(needle),
@@ -641,7 +649,9 @@ fn readme_data_section_matches_the_store() {
     let data = section(&readme, "## Where data lives", "## Building");
     for want in [
         "PTAL_DATA_DIR",
+        "data_dir",
         "XDG_DATA_HOME",
+        "~/.local/share/ptal",
         "<slug>-<hash8>",
         "review.json",
         "review.lock",
@@ -662,6 +672,10 @@ fn readme_data_section_matches_the_store() {
     ] {
         assert!(store.contains(file), "src/store.rs lost {file:?}");
     }
+    assert!(
+        !store.contains("std::env"),
+        "store must receive its path; config resolves env"
+    );
     // The removal recipe matches the stored path field, which is pretty-printed.
     assert!(data.contains("\"path\": \""));
 }
@@ -679,6 +693,7 @@ fn readme_troubleshooting_matches_the_binary() {
         ("missing_author", Failure::MissingTuiAuthor.to_string()),
         ("locked", Error::Locked.to_string()),
         ("file_changed", Error::FileChanged.to_string()),
+        ("no_data_dir", Error::NoDataDir.to_string()),
     ] {
         assert!(
             troubleshooting.contains(&format!("`{code}`")),

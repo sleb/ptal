@@ -180,9 +180,12 @@ It exits `0` and needs no data directory. Off a TTY or with `--json`, it prints
 {"value": ..., "source": "flag"|"env"|"file"|"default"}}}`; on a TTY it prints
 the path (found or missing) and one `key = value  (source)` line per setting.
 Settings today are `author` (the TUI name: trimmed, blank falls back to
-`$USER`, unset is `null` with source `default`; CLI writes ignore it) and
-`enter` (`auto`, `save` or `newline`; default `auto`). Sources are `flag`,
-`env`, `file` or `default`.
+`$USER`, unset is `null` with source `default`; CLI writes ignore it),
+`data_dir` (an absolute path or `~/...` expanded with `HOME`; empty, relative,
+bare `~` and `~user` are invalid; `PTAL_DATA_DIR` wins, then config `data_dir`,
+then `$XDG_DATA_HOME`/ptal, then `$HOME`/.local/share/ptal; unset with no
+fallback is `null`), and `enter` (`auto`, `save` or `newline`; default `auto`).
+Sources are `flag`, `env`, `file` or `default`.
 
 ### Learn the tool
 
@@ -233,9 +236,11 @@ stderr carries one error. The table below is pinned by a unit test in
 | `2` | The caller can fix the invocation | `usage`, `missing_author`, `not_found`, `invalid_range`, `empty_body`, `already_open`, `already_resolved`, `not_your_turn`, `missing_verdict`, `not_closed`, `already_closed`, `file_changed` |
 | `1` | Runtime failure | `file_unreadable`, `locked`, `unsupported_schema`, `io`, `corrupt`, `config_invalid`, `no_data_dir`, `not_a_terminal`, `terminal` |
 
-`no_data_dir` is reported only by commands that read or write review data.
-`--help`, `--version` and usage errors never touch the data directory, so they
-behave the same with `PTAL_DATA_DIR`, `XDG_DATA_HOME` and `HOME` all unset.
+`no_data_dir` is reported only by commands that read or write review data when
+`PTAL_DATA_DIR`, config `data_dir`, `$XDG_DATA_HOME` and `$HOME` yield no
+data directory. `--help`, `--version` and usage errors never touch the data
+directory, so they behave the same with `PTAL_DATA_DIR`, `XDG_DATA_HOME` and
+`HOME` all unset.
 `config_invalid` is malformed TOML, an unknown config key or an invalid value,
 reported before store, terminal or author checks; `--help`, `--version`,
 usage errors and `ptal skill` never read the config.

@@ -4,9 +4,9 @@
 
 ## Structure
 - The whole flow is `run(args, &Env, out, err) -> u8`.
-- The process facts are injected via `Env`: store, clock, ticker, `PTAL_AUTHOR`, TTY/color flags and config facts (`PTAL_CONFIG`, `XDG_CONFIG_HOME`, `HOME`, `PTAL_ENTER`, `USER`). Every path is therefore testable in-process, and `main` only fills `Env` from the real process.
-- The ticker comes from `Env.ticker`, the `T` of `Env<C, T>` (`SystemTicker` in `main`), so in-process tests never sleep.
-- After clap accepts the invocation, `run` loads and validates the config once for every command except `skill`, then resolves effective settings once with flag > env > file > default. A broken config fails with `config_invalid` before store, TTY, author or terminal checks; `--help`, `--version` and usage errors never read config.
+- The process facts are injected via `Env`: clock, ticker, `PTAL_AUTHOR`, TTY/color flags and config facts (`PTAL_CONFIG`, `XDG_CONFIG_HOME`, `HOME`, `PTAL_ENTER`, `USER`, `PTAL_DATA_DIR`, `XDG_DATA_HOME`). Every path is therefore testable in-process, and `main` only fills `Env` from the real process.
+- The ticker comes from `Env.ticker`, the `T` of `Env<C, T>` (`SystemTicker` in `main`), so in-process tests never sleep. `run` constructs `Store`/`Reviews` from the resolved data dir with `Env.clock`, so no store is injected and no process environment is read below `cli`.
+- After clap accepts the invocation, `run` loads and validates the config once for every command except `skill`. The TUI and `ptal config` resolve all effective settings once with flag > env > file > default; data commands resolve only the data dir for their store (so an invalid `PTAL_ENTER` never breaks them). A broken config fails with `config_invalid` before store, TTY, author or terminal checks; `--help`, `--version` and usage errors never read config.
 - `run` splits into `run_command` and `launch_tui`.
 - `launch_tui` refuses everything it can before the terminal is touched: no TTY on stdin and stdout (`not_a_terminal`), no author (`missing_author`), unreadable file.
 - The TUI's author is config `author`, else a non-blank `$USER` (via `config::resolve` and `Settings.author`), never `PTAL_AUTHOR`; none is `Failure::MissingTuiAuthor` with the message naming config `author` and `$USER`.
@@ -66,7 +66,7 @@
 
 ### `config`
 - Prints `{"path", "exists", "settings": {"<dotted.key>": {"value", "source"}}}`. `path` is a string or `null`; `exists` is whether the file was read; sources are `flag`, `env`, `file` or `default`.
-- `value` is the setting's string value; the only setting today is `enter` (`auto`, `save` or `newline`). Entries come from `Settings::entries()` in stable key order.
+- `value` is the setting's string value, or `null` when unset (`author` with no config or `$USER`, `data_dir` with no source); the settings are `author`, `data_dir` and `enter`. Entries come from `Settings::entries()` in stable key order.
 - On a TTY (without `--json`) it prints `config: <path> (found|missing)` or `config: none (missing)`, then one `key = value  (source)` line per setting.
 - A broken config fails with `config_invalid` before this output; `--help` on the command documents the shape and an example file.
 

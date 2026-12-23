@@ -419,6 +419,90 @@ fn an_unknown_config_key_names_the_file_and_key() {
 }
 
 #[test]
+fn a_configured_data_dir_is_used_and_ptal_data_dir_still_overrides_it() {
+    let sb = sandbox("one\ntwo\n");
+    let configured = sb._tmp.path().join("configured-data");
+    let other = sb._tmp.path().join("override-data");
+    fs::write(
+        &sb.config,
+        format!("data_dir = \"{}\"\n", configured.display()),
+    )
+    .unwrap();
+    let file = sb.file.to_str().unwrap();
+
+    let add = sb
+        .command(&["add", file, "--lines", "1", "Configured", "--as", "claude"])
+        .env_remove("PTAL_DATA_DIR")
+        .output()
+        .unwrap();
+    assert!(add.status.success(), "{}", stderr(&add));
+    assert!(configured.exists(), "configured data dir was used");
+    assert!(!sb.data.exists(), "sandbox PTAL_DATA_DIR was removed");
+
+    let listed = sb
+        .command(&["comments", file])
+        .env_remove("PTAL_DATA_DIR")
+        .output()
+        .unwrap();
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    let json: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
+    assert_eq!(json["threads"][0]["comments"][0]["body"], "Configured");
+
+    let config = sb
+        .command(&["config"])
+        .env_remove("PTAL_DATA_DIR")
+        .output()
+        .unwrap();
+    assert!(config.status.success(), "{}", stderr(&config));
+    let json: serde_json::Value = serde_json::from_slice(&config.stdout).unwrap();
+    assert_eq!(
+        json["settings"]["data_dir"],
+        serde_json::json!({"value": configured.to_string_lossy(), "source": "file"})
+    );
+
+    let override_add = sb
+        .command(&["add", file, "--lines", "2", "Override", "--as", "claude"])
+        .env("PTAL_DATA_DIR", &other)
+        .output()
+        .unwrap();
+    assert!(override_add.status.success(), "{}", stderr(&override_add));
+    assert!(other.exists(), "PTAL_DATA_DIR override was used");
+
+    let other_list = sb
+        .command(&["comments", file])
+        .env("PTAL_DATA_DIR", &other)
+        .output()
+        .unwrap();
+    assert!(other_list.status.success(), "{}", stderr(&other_list));
+    let json: serde_json::Value = serde_json::from_slice(&other_list.stdout).unwrap();
+    let threads = json["threads"].as_array().unwrap();
+    assert_eq!(threads.len(), 1);
+    assert_eq!(threads[0]["comments"][0]["body"], "Override");
+
+    let configured_list = sb
+        .command(&["comments", file])
+        .env_remove("PTAL_DATA_DIR")
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&configured_list.stdout).unwrap();
+    assert_eq!(json["threads"][0]["comments"][0]["body"], "Configured");
+}
+
+#[test]
+fn invalid_data_dir_in_the_config_is_config_invalid_for_every_entry_point() {
+    let sb = sandbox("one\n");
+    fs::write(&sb.config, "data_dir = \"relative/path\"\n").unwrap();
+
+    for args in [&["comments", "FILE"][..], &["FILE"], &["config"]] {
+        let out = sb.run(args);
+        assert_failure(&out, 1, "config_invalid");
+        let err = stderr(&out);
+        assert!(err.contains("data_dir"), "{err}");
+        assert!(err.contains(sb.config.to_str().unwrap()), "{err}");
+    }
+}
+
+#[test]
 fn config_loads_from_the_xdg_path_when_ptal_config_is_unset() {
     let sb = sandbox("one\n");
     let xdg = sb._tmp.path().join("xdg");
@@ -618,6 +702,7 @@ fn config_needs_no_home_or_data_dir_and_setting_works_without_a_config_path() {
             "exists": false,
             "settings": {
                 "author": {"value": null, "source": "default"},
+                "data_dir": {"value": null, "source": "default"},
                 "enter": {"value": "auto", "source": "default"}
             }
         })

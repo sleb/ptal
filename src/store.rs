@@ -31,25 +31,6 @@ const REVISIONS_DIR: &str = "revisions";
 const DEFAULT_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(10);
 
-/// Resolve the data dir from an environment lookup.
-///
-/// `PTAL_DATA_DIR`, then `XDG_DATA_HOME/ptal`, then `$HOME/.local/share/ptal`.
-/// Empty variables count as unset. Deliberately not `dirs::data_dir()`, which
-/// would pick `~/Library/Application Support` on macOS.
-pub fn resolve_data_dir(get: impl Fn(&str) -> Option<String>) -> Result<PathBuf> {
-    let get = |key: &str| get(key).filter(|v| !v.is_empty());
-    if let Some(dir) = get("PTAL_DATA_DIR") {
-        return Ok(PathBuf::from(dir));
-    }
-    if let Some(xdg) = get("XDG_DATA_HOME") {
-        return Ok(PathBuf::from(xdg).join("ptal"));
-    }
-    if let Some(home) = get("HOME") {
-        return Ok(PathBuf::from(home).join(".local/share/ptal"));
-    }
-    Err(Error::NoDataDir)
-}
-
 /// Handle on the data dir. Cheap to create; holds no open files.
 #[derive(Debug, Clone)]
 pub struct Store {
@@ -64,11 +45,6 @@ impl Store {
             root: root.into(),
             lock_timeout: DEFAULT_LOCK_TIMEOUT,
         }
-    }
-
-    /// A store rooted at the data dir from the process environment.
-    pub fn from_env() -> Result<Self> {
-        resolve_data_dir(|key| std::env::var(key).ok()).map(Self::new)
     }
 
     /// Change how long [`Store::with_review`] waits for a contended lock.
@@ -393,19 +369,10 @@ mod tests {
     use super::*;
     use crate::error::Error;
     use crate::model::{Review, SCHEMA_VERSION};
-    use std::collections::HashMap;
     use std::fs;
     use std::path::Path;
     use std::sync::mpsc;
     use std::time::Duration;
-
-    fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
-        let map: HashMap<String, String> = pairs
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect();
-        move |key| map.get(key).cloned()
-    }
 
     struct Fixture {
         _tmp: tempfile::TempDir,
@@ -504,47 +471,6 @@ mod tests {
             other => panic!("expected Error::Io, got {other:?}"),
         }
         assert!(!target.exists());
-    }
-
-    // --- data dir resolution ---
-
-    #[test]
-    fn data_dir_prefers_ptal_data_dir() {
-        let get = env(&[
-            ("PTAL_DATA_DIR", "/p"),
-            ("XDG_DATA_HOME", "/x"),
-            ("HOME", "/h"),
-        ]);
-        assert_eq!(resolve_data_dir(get).unwrap(), Path::new("/p"));
-    }
-
-    #[test]
-    fn data_dir_falls_back_to_xdg_data_home() {
-        let get = env(&[("XDG_DATA_HOME", "/x"), ("HOME", "/h")]);
-        assert_eq!(resolve_data_dir(get).unwrap(), Path::new("/x/ptal"));
-    }
-
-    #[test]
-    fn data_dir_falls_back_to_home_local_share() {
-        let get = env(&[("HOME", "/h")]);
-        assert_eq!(
-            resolve_data_dir(get).unwrap(),
-            Path::new("/h/.local/share/ptal")
-        );
-    }
-
-    #[test]
-    fn data_dir_treats_empty_vars_as_unset() {
-        let get = env(&[("PTAL_DATA_DIR", ""), ("XDG_DATA_HOME", ""), ("HOME", "/h")]);
-        assert_eq!(
-            resolve_data_dir(get).unwrap(),
-            Path::new("/h/.local/share/ptal")
-        );
-    }
-
-    #[test]
-    fn data_dir_errors_when_nothing_is_set() {
-        assert!(matches!(resolve_data_dir(env(&[])), Err(Error::NoDataDir)));
     }
 
     // --- review dir naming ---

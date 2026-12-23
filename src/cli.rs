@@ -90,10 +90,8 @@ impl Failure {
 /// Everything `run` needs from the process, injected so tests can drive every
 /// path in-process.
 pub struct Env<C: Clock, T: Ticker> {
-    /// Review operations (store and clock). `None` when no data directory
-    /// could be resolved; only commands that need the store then fail, with
-    /// `no_data_dir`, so `--help`, `--version` and usage errors still work.
-    pub reviews: Option<Reviews<C>>,
+    /// The clock reviews are stamped with.
+    pub clock: C,
     /// Value of `PTAL_AUTHOR`, if set.
     pub author_env: Option<String>,
     /// Process facts the config component reads.
@@ -317,8 +315,9 @@ Exit codes:
 
 Config: $XDG_CONFIG_HOME/ptal/config.toml (default ~/.config/ptal/config.toml),
 or PTAL_CONFIG; missing means defaults, bad is config_invalid. See `ptal config`.
-Environment: PTAL_AUTHOR is the default --as name. Reviews are kept under
-PTAL_DATA_DIR, else $XDG_DATA_HOME/ptal, else ~/.local/share/ptal.
+Environment: PTAL_AUTHOR is the default --as name (the CLI ignores config
+`author`). Reviews are kept under PTAL_DATA_DIR, else `data_dir` in the config
+file, else $XDG_DATA_HOME/ptal, else ~/.local/share/ptal.
 PTAL_ENTER sets the comment-box enter key: auto, save or newline. --enter
 overrides PTAL_ENTER, which overrides `enter` in the config file; the default
 is auto. Forcing save needs bracketed paste for multi-line pastes.";
@@ -376,6 +375,7 @@ not a terminal, or with --json:
    \"exists\": true,
    \"settings\": {
      \"author\": {\"value\": \"Alice\", \"source\": \"file\"},
+     \"data_dir\": {\"value\": \"/home/me/.local/share/ptal\", \"source\": \"default\"},
      \"enter\": {\"value\": \"auto\", \"source\": \"default\"}
    }}
 
@@ -386,6 +386,7 @@ malformed TOML, unknown keys and invalid values are config_invalid.
 
 Example config file:
   author = \"Alice\"
+  data_dir = \"~/reviews\"
   enter = \"auto\"
 
 Example:
@@ -932,7 +933,7 @@ fn load_settings(facts: &config::Facts, flags: config::Flags) -> Result<config::
 
 /// Parse `args` (including the program name), execute, and return the exit
 /// status. Data goes to `out`, errors to `err`.
-pub fn run<C: Clock, T: Ticker>(
+pub fn run<C: Clock + Clone, T: Ticker>(
     args: impl IntoIterator<Item = impl Into<OsString>>,
     env: &Env<C, T>,
     out: &mut dyn Write,
@@ -967,13 +968,25 @@ pub fn run<C: Clock, T: Ticker>(
             Action::Skill => emit_output(&Output::Skill, None, env, out, json),
             Action::Config => load_settings(&env.config, flags)
                 .and_then(|settings| emit_output(&Output::Config(settings), None, env, out, json)),
-            Action::Data(data) => config::load(&env.config)
-                .map_err(Failure::Core)
-                .and_then(|_| run_command(data, env, out, json)),
+            Action::Data(data) => {
+                config::load(&env.config)
+                    .map_err(Failure::Core)
+                    .and_then(|loaded| {
+                        let data_dir = config::resolve_data_dir(&loaded, &env.config).value;
+                        let reviews = data_dir
+                            .map(|dir| Reviews::with_clock(Store::new(dir), env.clock.clone()));
+                        run_command(data, reviews.as_ref(), env, out, json)
+                    })
+            }
         },
-        (None, Some(file)) => {
-            load_settings(&env.config, flags).and_then(|settings| launch_tui(file, &settings, env))
-        }
+        (None, Some(file)) => load_settings(&env.config, flags).and_then(|settings| {
+            let reviews = settings
+                .data_dir
+                .value
+                .clone()
+                .map(|dir| Reviews::with_clock(Store::new(dir), env.clock.clone()));
+            launch_tui(file, &settings, reviews.as_ref(), env)
+        }),
     };
     match result {
         Ok(()) => 0,
@@ -1020,12 +1033,13 @@ fn report<C: Clock, T: Ticker>(
 /// Execute an agent data command and print its result to `out`.
 fn run_command<C: Clock, T: Ticker>(
     command: DataCommand<'_>,
+    reviews: Option<&Reviews<C>>,
     env: &Env<C, T>,
     out: &mut dyn Write,
     json: bool,
 ) -> Result<(), Failure> {
     let file = command.file();
-    let output = dispatch(command, env)?;
+    let output = dispatch(command, reviews, env)?;
     emit_output(&output, Some(file), env, out, json)
 }
 
@@ -1059,6 +1073,7 @@ fn emit_output<C: Clock, T: Ticker>(
 fn launch_tui<C: Clock, T: Ticker>(
     file: &Path,
     settings: &config::Settings,
+    reviews: Option<&Reviews<C>>,
     env: &Env<C, T>,
 ) -> Result<(), Failure> {
     if !(env.stdin_is_tty && env.stdout_is_tty) {
@@ -1069,10 +1084,7 @@ fn launch_tui<C: Clock, T: Ticker>(
         .value
         .as_deref()
         .ok_or(Failure::MissingTuiAuthor)?;
-    let reviews = env
-        .reviews
-        .as_ref()
-        .ok_or(Failure::Core(Error::NoDataDir))?;
+    let reviews = reviews.ok_or(Failure::Core(Error::NoDataDir))?;
     let preference = EnterPreference::from(settings.enter.value);
     let view = tui::load(reviews, file)?;
     let size = tui::terminal_size().map_err(Failure::Terminal)?;
@@ -1083,12 +1095,10 @@ fn launch_tui<C: Clock, T: Ticker>(
 
 fn dispatch<C: Clock, T: Ticker>(
     command: DataCommand<'_>,
+    reviews: Option<&Reviews<C>>,
     env: &Env<C, T>,
 ) -> Result<Output, Failure> {
-    let reviews = env
-        .reviews
-        .as_ref()
-        .ok_or(Failure::Core(Error::NoDataDir))?;
+    let reviews = reviews.ok_or(Failure::Core(Error::NoDataDir))?;
     match command {
         DataCommand::Comments { file, all } => Ok(Output::Threads(reviews.view(file, all)?)),
         DataCommand::Add {
@@ -1180,9 +1190,7 @@ pub fn main() -> ExitCode {
     let stdout_is_tty = io::stdout().is_terminal();
     let stderr_is_tty = io::stderr().is_terminal();
     let env = Env {
-        reviews: Store::from_env()
-            .ok()
-            .map(|store| Reviews::with_clock(store, SystemClock)),
+        clock: SystemClock,
         author_env: std::env::var("PTAL_AUTHOR").ok(),
         config: config::Facts::from_lookup(|key| std::env::var_os(key)),
         stdin_is_tty: io::stdin().is_terminal(),
@@ -1426,10 +1434,11 @@ mod tests {
         ) -> Env<fn() -> String, T> {
             let clock: fn() -> String = || NOW.to_string();
             Env {
-                reviews: Some(Reviews::with_clock(Store::new(&self.data), clock)),
+                clock,
                 author_env: author.map(String::from),
                 config: config::Facts {
                     user: Some("scott".into()),
+                    ptal_data_dir: Some(self.data.clone().into_os_string()),
                     ..config::Facts::default()
                 },
                 stdin_is_tty: tty,
@@ -1461,10 +1470,14 @@ mod tests {
         }
 
         fn env_without_store(&self, tty: bool) -> Env<fn() -> String, SystemTicker> {
-            Env {
-                reviews: None,
-                ..self.env(None, tty)
-            }
+            let base = self.env(None, tty);
+            let config = config::Facts {
+                ptal_data_dir: None,
+                xdg_data_home: None,
+                home: None,
+                ..base.config.clone()
+            };
+            Env { config, ..base }
         }
 
         fn env_with_config(
@@ -2290,6 +2303,7 @@ c2  open  outdated  lines 3-4
                 "exists": false,
                 "settings": {
                     "author": {"value": null, "source": "default"},
+                    "data_dir": {"value": null, "source": "default"},
                     "enter": {"value": "auto", "source": "default"}
                 }
             })
@@ -2364,7 +2378,11 @@ c2  open  outdated  lines 3-4
             (none.code, none.stdout.as_str(), none.stderr.as_str()),
             (
                 0,
-                "config: none (missing)\nauthor = scott  (env)\nenter = auto  (default)\n",
+                format!(
+                    "config: none (missing)\nauthor = scott  (env)\ndata_dir = {}  (env)\nenter = auto  (default)\n",
+                    fx.data.display()
+                )
+                .as_str(),
                 ""
             )
         );
@@ -2377,7 +2395,7 @@ c2  open  outdated  lines 3-4
         assert_eq!(
             missing.stdout,
             format!(
-                "config: {} (missing)\nauthor = null  (default)\nenter = auto  (default)\n",
+                "config: {} (missing)\nauthor = null  (default)\ndata_dir = null  (default)\nenter = auto  (default)\n",
                 path.display()
             )
         );
@@ -2387,7 +2405,7 @@ c2  open  outdated  lines 3-4
         assert_eq!(
             found.stdout,
             format!(
-                "config: {} (found)\nauthor = null  (default)\nenter = save  (file)\n",
+                "config: {} (found)\nauthor = null  (default)\ndata_dir = null  (default)\nenter = save  (file)\n",
                 path.display()
             )
         );
@@ -2424,6 +2442,7 @@ c2  open  outdated  lines 3-4
             "file",
             "default",
             "author =",
+            "data_dir =",
             "enter =",
             "Example",
             "PTAL_CONFIG",
@@ -2694,6 +2713,7 @@ c2  open  outdated  lines 3-4
             "XDG_DATA_HOME",
             "~/.local/share/ptal",
             "`enter`",
+            "data_dir",
             "config",
             "--enter",
         ] {

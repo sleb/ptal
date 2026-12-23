@@ -26,6 +26,10 @@ pub struct Facts {
     pub ptal_enter: Option<OsString>,
     /// `USER`: fallback for the TUI author when config `author` is unset.
     pub user: Option<OsString>,
+    /// `PTAL_DATA_DIR`: explicit data directory override.
+    pub ptal_data_dir: Option<OsString>,
+    /// `XDG_DATA_HOME`: base directory for the default data dir.
+    pub xdg_data_home: Option<OsString>,
 }
 
 impl Facts {
@@ -38,6 +42,8 @@ impl Facts {
             home: get("HOME"),
             ptal_enter: get("PTAL_ENTER"),
             user: get("USER"),
+            ptal_data_dir: get("PTAL_DATA_DIR"),
+            xdg_data_home: get("XDG_DATA_HOME"),
         }
     }
 }
@@ -125,6 +131,8 @@ pub struct Settings {
     pub exists: bool,
     /// The TUI author name and its source; `None` when no author is set.
     pub author: Sourced<Option<String>>,
+    /// The data directory and its source; `None` when no directory resolves.
+    pub data_dir: Sourced<Option<PathBuf>>,
     /// The comment-box enter-key preference and its source.
     pub enter: Sourced<EnterSetting>,
 }
@@ -149,6 +157,15 @@ impl Settings {
                 key: "author",
                 value: self.author.value.clone(),
                 source: self.author.source,
+            },
+            Entry {
+                key: "data_dir",
+                value: self
+                    .data_dir
+                    .value
+                    .as_ref()
+                    .map(|path| path.to_string_lossy().into_owned()),
+                source: self.data_dir.source,
             },
             Entry {
                 key: "enter",
@@ -192,6 +209,8 @@ impl std::error::Error for ResolveError {}
 pub struct FileConfig {
     /// `author = "..."`, trimmed; blank counts as unset.
     pub author: Option<String>,
+    /// `data_dir = "..."`, expanded and validated as absolute.
+    pub data_dir: Option<PathBuf>,
     /// `enter = "auto" | "save" | "newline"`, if present.
     pub enter: Option<EnterSetting>,
 }
@@ -261,7 +280,7 @@ pub fn load(facts: &Facts) -> Result<LoadedConfig> {
     let table: toml::Table = text
         .parse()
         .map_err(|error: toml::de::Error| config_invalid(&path, None, error.to_string()))?;
-    let file = validate(&path, &table)?;
+    let file = validate(&path, &table, facts)?;
     Ok(LoadedConfig {
         path: Some(path),
         exists: true,
@@ -282,6 +301,7 @@ pub fn resolve(
     facts: &Facts,
     flags: Flags,
 ) -> std::result::Result<Settings, ResolveError> {
+    let data_dir = resolve_data_dir(&loaded, facts);
     let author = resolve_author(loaded.file.author, facts);
     let enter = if let Some(value) = flags.enter {
         Sourced {
@@ -319,8 +339,46 @@ pub fn resolve(
         path: loaded.path,
         exists: loaded.exists,
         author,
+        data_dir,
         enter,
     })
+}
+
+/// Resolve only the data directory setting, without validating overrides
+/// for other settings. Used by data commands after config file validation.
+#[must_use]
+pub fn resolve_data_dir(loaded: &LoadedConfig, facts: &Facts) -> Sourced<Option<PathBuf>> {
+    if let Some(raw) = non_blank(facts.ptal_data_dir.as_deref()) {
+        Sourced {
+            value: Some(PathBuf::from(raw)),
+            source: Source::Env,
+        }
+    } else if let Some(dir) = &loaded.file.data_dir {
+        Sourced {
+            value: Some(dir.clone()),
+            source: Source::File,
+        }
+    } else if let Some(xdg) = non_blank(facts.xdg_data_home.as_deref()) {
+        let xdg = Path::new(xdg);
+        if xdg.has_root() {
+            Sourced {
+                value: Some(xdg.join("ptal")),
+                source: Source::Default,
+            }
+        } else {
+            default_data_dir(facts)
+        }
+    } else {
+        default_data_dir(facts)
+    }
+}
+
+fn default_data_dir(facts: &Facts) -> Sourced<Option<PathBuf>> {
+    Sourced {
+        value: non_blank(facts.home.as_deref())
+            .map(|home| Path::new(home).join(".local").join("share").join("ptal")),
+        source: Source::Default,
+    }
 }
 
 fn resolve_author(file_author: Option<String>, facts: &Facts) -> Sourced<Option<String>> {
@@ -348,9 +406,9 @@ fn resolve_author(file_author: Option<String>, facts: &Facts) -> Sourced<Option<
     }
 }
 
-fn validate(path: &Path, table: &toml::Table) -> Result<FileConfig> {
+fn validate(path: &Path, table: &toml::Table, facts: &Facts) -> Result<FileConfig> {
     for key in table.keys() {
-        if !matches!(key.as_str(), "author" | "enter") {
+        if !matches!(key.as_str(), "author" | "data_dir" | "enter") {
             return Err(config_invalid(
                 path,
                 Some(key.clone()),
@@ -372,6 +430,17 @@ fn validate(path: &Path, table: &toml::Table) -> Result<FileConfig> {
             ));
         }
     };
+    let data_dir = match table.get("data_dir") {
+        None => None,
+        Some(toml::Value::String(value)) => Some(parse_data_dir(path, value, facts)?),
+        Some(_) => {
+            return Err(config_invalid(
+                path,
+                Some("data_dir".to_string()),
+                "expected a string".to_string(),
+            ));
+        }
+    };
     let enter = match table.get("enter") {
         None => None,
         Some(toml::Value::String(value)) => Some(EnterSetting::parse(value).ok_or_else(|| {
@@ -389,7 +458,46 @@ fn validate(path: &Path, table: &toml::Table) -> Result<FileConfig> {
             ));
         }
     };
-    Ok(FileConfig { author, enter })
+    Ok(FileConfig {
+        author,
+        data_dir,
+        enter,
+    })
+}
+
+fn parse_data_dir(config_path: &Path, raw: &str, facts: &Facts) -> Result<PathBuf> {
+    let invalid = |reason: &str| {
+        config_invalid(
+            config_path,
+            Some("data_dir".to_string()),
+            reason.to_string(),
+        )
+    };
+    if raw.is_empty() {
+        return Err(invalid("path must not be empty"));
+    }
+    if raw == "~" {
+        return Err(invalid("bare ~ is not allowed; use ~/... with HOME"));
+    }
+    if let Some(rest) = raw.strip_prefix("~/") {
+        let home = non_blank(facts.home.as_deref())
+            .ok_or_else(|| invalid("cannot expand ~/... without HOME"))?;
+        let home = Path::new(home);
+        if !home.has_root() {
+            return Err(invalid("cannot expand ~/... with a relative HOME"));
+        }
+        return Ok(home.join(rest));
+    }
+    if raw.starts_with('~') {
+        return Err(invalid(
+            "only a leading ~/ is expanded; ~user is not allowed",
+        ));
+    }
+    let path = Path::new(raw);
+    if !path.has_root() {
+        return Err(invalid("path must be absolute or start with ~/"));
+    }
+    Ok(path.to_path_buf())
 }
 
 /// A non-empty value with non-whitespace content. Every non-UTF-8 OS string
@@ -670,11 +778,20 @@ mod tests {
     }
 
     fn loaded(enter: Option<EnterSetting>) -> LoadedConfig {
+        loaded_with(None, None, enter)
+    }
+
+    fn loaded_with(
+        author: Option<&str>,
+        data_dir: Option<&str>,
+        enter: Option<EnterSetting>,
+    ) -> LoadedConfig {
         LoadedConfig {
             path: Some(PathBuf::from("/x/config.toml")),
             exists: true,
             file: FileConfig {
-                author: None,
+                author: author.map(str::to_string),
+                data_dir: data_dir.map(PathBuf::from),
                 enter,
             },
         }
@@ -688,19 +805,147 @@ mod tests {
     }
 
     #[test]
+    fn data_dir_precedence_is_env_then_config_then_xdg_then_home() {
+        let loaded = loaded_with(None, Some("/cfg/data"), None);
+        let cases = [
+            (
+                facts(&[
+                    ("PTAL_DATA_DIR", "/env/data"),
+                    ("XDG_DATA_HOME", "/x"),
+                    ("HOME", "/h"),
+                ]),
+                Sourced {
+                    value: Some(PathBuf::from("/env/data")),
+                    source: Source::Env,
+                },
+            ),
+            (
+                facts(&[
+                    ("PTAL_DATA_DIR", ""),
+                    ("XDG_DATA_HOME", "/x"),
+                    ("HOME", "/h"),
+                ]),
+                Sourced {
+                    value: Some(PathBuf::from("/cfg/data")),
+                    source: Source::File,
+                },
+            ),
+        ];
+        for (facts, expected) in cases {
+            let settings = resolve(loaded.clone(), &facts, Flags::default()).unwrap();
+            assert_eq!(settings.data_dir, expected);
+        }
+
+        let no_file = loaded_with(None, None, None);
+        let xdg = facts(&[("XDG_DATA_HOME", "/x"), ("HOME", "/h")]);
+        assert_eq!(
+            resolve(no_file.clone(), &xdg, Flags::default())
+                .unwrap()
+                .data_dir,
+            Sourced {
+                value: Some(PathBuf::from("/x/ptal")),
+                source: Source::Default,
+            }
+        );
+        let home = facts(&[
+            ("PTAL_DATA_DIR", " "),
+            ("XDG_DATA_HOME", ""),
+            ("HOME", "/h"),
+        ]);
+        assert_eq!(
+            resolve(no_file.clone(), &home, Flags::default())
+                .unwrap()
+                .data_dir,
+            Sourced {
+                value: Some(PathBuf::from("/h/.local/share/ptal")),
+                source: Source::Default,
+            }
+        );
+        let relative_xdg = facts(&[("XDG_DATA_HOME", ".x"), ("HOME", "/h")]);
+        assert_eq!(
+            resolve(no_file.clone(), &relative_xdg, Flags::default())
+                .unwrap()
+                .data_dir,
+            Sourced {
+                value: Some(PathBuf::from("/h/.local/share/ptal")),
+                source: Source::Default,
+            }
+        );
+        assert_eq!(
+            resolve(no_file, &facts(&[]), Flags::default())
+                .unwrap()
+                .data_dir,
+            Sourced {
+                value: None,
+                source: Source::Default,
+            }
+        );
+    }
+
+    #[test]
+    fn config_data_dir_expands_tilde_and_rejects_bad_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.toml");
+
+        fs::write(&path, "data_dir = \"/var/lib/ptal\"\n").unwrap();
+        let env = facts(&[("PTAL_CONFIG", path.to_str().unwrap())]);
+        let loaded = load(&env).unwrap();
+        assert_eq!(loaded.file.data_dir, Some(PathBuf::from("/var/lib/ptal")));
+
+        fs::write(&path, "data_dir = \"~/reviews\"\n").unwrap();
+        let env = facts(&[("PTAL_CONFIG", path.to_str().unwrap()), ("HOME", "/home/u")]);
+        let loaded = load(&env).unwrap();
+        assert_eq!(loaded.file.data_dir, Some(PathBuf::from("/home/u/reviews")));
+        let settings = resolve(loaded, &env, Flags::default()).unwrap();
+        assert_eq!(
+            settings.data_dir,
+            Sourced {
+                value: Some(PathBuf::from("/home/u/reviews")),
+                source: Source::File,
+            }
+        );
+
+        for content in [
+            "data_dir = \"\"\n",
+            "data_dir = \"relative\"\n",
+            "data_dir = \"~\"\n",
+            "data_dir = \"~user/x\"\n",
+            "data_dir = 1\n",
+        ] {
+            fs::write(&path, content).unwrap();
+            let env = facts(&[("PTAL_CONFIG", path.to_str().unwrap()), ("HOME", "/home/u")]);
+            let err = load(&env).unwrap_err();
+            let (err_path, key, _reason) = invalid(err);
+            assert_eq!(err_path, path);
+            assert_eq!(key.as_deref(), Some("data_dir"), "{content:?}");
+        }
+
+        fs::write(&path, "data_dir = \"~/reviews\"\n").unwrap();
+        let no_home = facts(&[("PTAL_CONFIG", path.to_str().unwrap())]);
+        let err = load(&no_home).unwrap_err();
+        let (_, key, _) = invalid(err);
+        assert_eq!(key.as_deref(), Some("data_dir"));
+    }
+
+    #[test]
+    fn resolve_data_dir_reads_the_file_setting_without_resolving_other_settings() {
+        let loaded = loaded_with(None, Some("/cfg/data"), None);
+        assert_eq!(
+            resolve_data_dir(&loaded, &facts(&[])),
+            Sourced {
+                value: Some(PathBuf::from("/cfg/data")),
+                source: Source::File,
+            }
+        );
+    }
+
+    #[test]
     fn author_resolves_config_then_user_then_none_with_sources() {
         let no_user = Facts::default();
         let with_user = facts(&[("USER", " bob ")]);
 
         let settings = resolve(
-            LoadedConfig {
-                path: None,
-                exists: false,
-                file: FileConfig {
-                    enter: None,
-                    author: Some("Alice".into()),
-                },
-            },
+            loaded_with(Some("Alice"), None, None),
             &with_user,
             Flags::default(),
         )
@@ -713,19 +958,8 @@ mod tests {
             }
         );
 
-        let settings = resolve(
-            LoadedConfig {
-                path: None,
-                exists: false,
-                file: FileConfig {
-                    enter: None,
-                    author: None,
-                },
-            },
-            &with_user,
-            Flags::default(),
-        )
-        .unwrap();
+        let settings =
+            resolve(loaded_with(None, None, None), &with_user, Flags::default()).unwrap();
         assert_eq!(
             settings.author,
             Sourced {
@@ -735,19 +969,7 @@ mod tests {
         );
 
         for blank in [&no_user, &facts(&[("USER", "   ")])] {
-            let settings = resolve(
-                LoadedConfig {
-                    path: None,
-                    exists: false,
-                    file: FileConfig {
-                        enter: None,
-                        author: None,
-                    },
-                },
-                blank,
-                Flags::default(),
-            )
-            .unwrap();
+            let settings = resolve(loaded_with(None, None, None), blank, Flags::default()).unwrap();
             assert_eq!(
                 settings.author,
                 Sourced {
@@ -949,6 +1171,11 @@ mod tests {
                     source: Source::Default,
                 },
                 Entry {
+                    key: "data_dir",
+                    value: None,
+                    source: Source::Default,
+                },
+                Entry {
                     key: "enter",
                     value: Some("auto".into()),
                     source: Source::Default,
@@ -971,6 +1198,11 @@ mod tests {
                     source: Source::Default,
                 },
                 Entry {
+                    key: "data_dir",
+                    value: None,
+                    source: Source::Default,
+                },
+                Entry {
                     key: "enter",
                     value: Some("save".into()),
                     source: Source::File,
@@ -989,6 +1221,11 @@ mod tests {
             [
                 Entry {
                     key: "author",
+                    value: None,
+                    source: Source::Default,
+                },
+                Entry {
+                    key: "data_dir",
                     value: None,
                     source: Source::Default,
                 },
@@ -1017,9 +1254,41 @@ mod tests {
                     source: Source::Default,
                 },
                 Entry {
+                    key: "data_dir",
+                    value: None,
+                    source: Source::Default,
+                },
+                Entry {
                     key: "enter",
                     value: Some("save".into()),
                     source: Source::Flag,
+                },
+            ]
+        );
+
+        let dir = resolve(
+            loaded_with(Some("Alice"), Some("/cfg/data"), None),
+            &facts(&[("PTAL_DATA_DIR", "/env/data")]),
+            Flags::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            dir.entries(),
+            [
+                Entry {
+                    key: "author",
+                    value: Some("Alice".into()),
+                    source: Source::File,
+                },
+                Entry {
+                    key: "data_dir",
+                    value: Some("/env/data".into()),
+                    source: Source::Env,
+                },
+                Entry {
+                    key: "enter",
+                    value: Some("auto".into()),
+                    source: Source::Default,
                 },
             ]
         );
