@@ -196,6 +196,28 @@ fn readme_and_interfaces_describe_the_config_file_and_command() {
             "docs/components/config.md lacks {needle:?}"
         );
     }
+    let store_doc = read("docs/components/store.md");
+    for needle in [
+        "config `data_dir`",
+        "Store::new",
+        "never reads the environment",
+    ] {
+        assert!(
+            store_doc.contains(needle),
+            "docs/components/store.md lacks {needle:?}"
+        );
+    }
+    let architecture = read("ARCHITECTURE.md");
+    for needle in [
+        "**Author.**",
+        "**Data dir comes from config.**",
+        "**Enter keys follow the terminal.**",
+    ] {
+        assert!(
+            architecture.contains(needle),
+            "ARCHITECTURE.md lacks {needle:?}"
+        );
+    }
 }
 
 #[test]

@@ -95,6 +95,6 @@ The commands, output shapes and exit codes above, with [docs/interfaces.md](../i
 ## Tests
 - In-process tests in `src/cli.rs`: golden JSON, TTY rendering, the error table, help, config resolution reaching the TUI's `EnterKeys`, and both `config` output forms for missing/found files and every source.
 - Help tests pin the split: every `Failure::classify` code is in the top-level table, every subcommand is named there, and every subcommand's help says what it prints and has an example.
-- Process tests in `tests/cli.rs` cover streams, exit status and env; config loading, `config_invalid` precedence, `ptal config` output and exit behavior; turns passing between the library (as the TUI writes them) and separate `ptal` processes; and a spawned `ptal wait` woken by another process's hand-off.
+- Process tests in `tests/cli.rs` cover streams, exit status and env; config loading, `config_invalid` precedence, `ptal config` output and exit behavior, config `author` ignored by CLI writes, and a configured `data_dir` with `PTAL_DATA_DIR` overriding it; turns passing between the library (as the TUI writes them) and separate `ptal` processes; and a spawned `ptal wait` woken by another process's hand-off.
 - `tests/docs.rs` runs the built binary against `skills/ptal-review/SKILL.md`: the commands, flags and JSON fields the skill names must exist in the help, and `ptal skill` must print the file byte for byte.
 - `tests/docs.rs` also keeps the contributor skills `internal`, so `npx skills` lists only `ptal-review`.
